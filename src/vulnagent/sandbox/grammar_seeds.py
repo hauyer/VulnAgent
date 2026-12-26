@@ -39,6 +39,7 @@ SUPPORTED_FAMILIES = (
     "pcap_network",
     "audio_wavpack",
     "archive",
+    "compression_zstd",
     "generic_binary",
 )
 
@@ -54,6 +55,7 @@ _FAMILY_SIGNALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("query_filter", ("jq_compile", "jq_fuzz", "decnumber", "jv_parse", "regex", "query")),
     ("pcap_network", ("ndpi", "pcap", "libpcap", "ethernet", "ipv4", "packet", "tcpdump")),
     ("audio_wavpack", ("wavpack", "wvpk", "unpacksamples", "riff", "wave", "pcm")),
+    ("compression_zstd", ("zstd", "zstd_decompress", "simple_decompress", "zstd_frame", "zstd_create")),
     ("archive", ("archive_read", "libarchive", "zip", "tar", "rar", "7z", "gzip", "xz")),
 )
 
@@ -131,6 +133,29 @@ def _minimal_wavpack_block(flags: int = 0x00000000, subblocks: bytes = b"\x0a\x0
     ck_size = 24 + len(subblocks)
     hdr = struct.pack("<4sIHBBIIIII", b"wvpk", ck_size, 0x0407, 0, 0, 16, 0, 16, flags, 0)
     return hdr + subblocks
+
+
+def _minimal_zstd_frame(payload: bytes = b"hello", *, rle: bool = False, checksum: bool = False) -> bytes:
+    """RFC 8878 Zstandard frame (magic 0xFD2FB528 + FHD + 3-byte block header)."""
+    magic = b"\x28\xb5\x2f\xfd"
+    fhd = 0x20 | (0x04 if checksum else 0x00)  # Single_Segment_flag=1, 1-byte FCS
+    fcs = bytes([min(255, len(payload))])
+    if rle:
+        # Last_Block=1, Block_Type=1 (RLE), Block_Size=len(payload)
+        bh = (1) | (1 << 1) | ((len(payload) & 0x1FFFFF) << 3)
+        blk = struct.pack("<I", bh)[:3] + payload[:1]
+    else:
+        # Last_Block=1, Block_Type=0 (Raw), Block_Size=len(payload)
+        bh = (1) | (0 << 1) | ((len(payload) & 0x1FFFFF) << 3)
+        blk = struct.pack("<I", bh)[:3] + payload
+    trailer = b"\x00\x00\x00\x00" if checksum else b""
+    return magic + bytes([fhd]) + fcs + blk + trailer
+
+
+def _minimal_zstd_legacy_frame(version: int = 5, body: bytes = b"\x00\x00\x00\x00") -> bytes:
+    """Standard Zstd legacy v0.1-v0.7 frame magic (0xFD2FB521..0xFD2FB527) + body."""
+    v = max(1, min(7, int(version)))
+    return bytes([0x20 + v, 0xB5, 0x2F, 0xFD]) + body
 
 
 def _minimal_ustar_tar(name: bytes = b"a.txt", data: bytes = b"hello\n") -> bytes:
@@ -400,32 +425,35 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"JSON.parse('{\"a\":1}');",
     ),
     "lua": (
-        # Pure core Lua 5.4 VM templates (zero stdlib dependency — run even when luaL_openlibs is omitted!)
-        b"local function f(n, ...) if n > 0 then return f(n-1, 1, 2, 3, 4, ...) end return ... end return f(32, 1, 2)",
-        b"local function t(n) if n > 0 then return t(n-1) end return n end return t(500)",
-        b"local function r(n) if n > 0 then local a,b,c,d = r(n-1) return a,b,c,d,n end return 1,2,3,4 end return r(180)",
+        # Pure core Lua 5.4 VM templates (zero stdlib dependency — run fast even when luaL_openlibs is omitted!)
+        b"local function f(n, ...) if n > 0 then return f(n-1, 1, 2, 3, 4, ...) end return ... end return f(16, 1, 2)",
+        b"local function t(n) if n > 0 then return t(n-1) end return n end return t(120)",
+        b"local function r(n) if n > 0 then local a,b,c,d = r(n-1) return a,b,c,d,n end return 1,2,3,4 end return r(48)",
         b"local function v(...) return ..., ..., ... end local a,b,c,d,e,f = v(v(v(1,2,3,4,5,6,7,8))) return a,f",
-        b"local t = {}; for i=1,128 do t[i] = {i, [i+1]=function(x) return x + i end} end return t[64][65](1)",
-        b"local x = 1; local function mk(n) local y = n; if n > 0 then return mk(n-1) end return function() x = x + y; return x end end return mk(80)()",
+        b"local t = {}; for i=1,32 do t[i] = {i, [i+1]=function(x) return x + i end} end return t[16][17](1)",
+        b"local x = 1; local function mk(n) local y = n; if n > 0 then return mk(n-1) end return function() x = x + y; return x end end return mk(24)()",
         (b"local " + b",".join(f"v{i}".encode("ascii") for i in range(180)) + b" = 1; return v0, v179"),
         b"local a <const> = 42; local function g(x) if x > 0 then goto lbl end ::lbl:: return a ~ x << 2 >> 1 // 3 end return g(7)",
-        b"local s = 'a'; for i=1,14 do s = s .. s end; local t = {[s]=1, 1, 2, 3}; return #s, #t",
+        b"local s = 'a'; for i=1,8 do s = s .. s end; local t = {[s]=1, 1, 2, 3}; return #s, #t",
         b"local function m() return 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 end local t = {m(), m(), m()}; return #t",
         b"local _ENV = {a=1, b=2}; local function f() return a + b end return f()",
-        b"local a <close> = nil; local function g(n) local b <close> = nil; if n > 0 then return g(n-1) end end return g(64)",
-        b"local function f(a,b,c) return a and b or c end local t={}; for i=1,64 do t[i]=function(...) return f(...,i,t) end end return t[64](1,2,3)",
-        b"local function e(n) if n==0 then return 1/0 + ({})[1] end return e(n-1) end return e(40)",
+        b"local a <close> = nil; local function g(n) local b <close> = nil; if n > 0 then return g(n-1) end end return g(32)",
+        b"local function f(a,b,c) return a and b or c end local t={}; for i=1,24 do t[i]=function(...) return f(...,i,t) end end return t[24](1,2,3)",
+        b"local function e(n) if n==0 then return 1/0 + ({})[1] end return e(n-1) end return e(24)",
         b"local function u() local x=1; return function() local y=x; return function() x=y+1; return x end end end local f=u()(); return f(), f()",
-        b"local t = {1,2,3}; for i=1,12 do t = {t, t, [i]=t} end; return #t",
-        # Lua 5.4 pure-core bounded stack-growth / VARARGPREP / MULTRET / tailcall / msghandler stress
-        b"local function f(n, ...) if n > 0 then return f(n-1, ..., ...) end return ... end return f(14, 1, 2)",
-        b"local function g(n, ...) if n <= 0 then return ... end local a,b,c,d,e,f,x,y = ...; return g(n-1, 1,2,3,4,5,6,7,8, ...) end return g(60, 1)",
-        b"local function h(n) if n > 0 then return h(n-1), 1, 2, 3, 4, 5, 6, 7, 8 end return 0 end return h(190)",
-        b"local function tc(n, ...) if n > 0 then local x <close> = nil; return tc(n-1, 1, 2, ...) end return ... end return tc(180, 1)",
-        b"local function m(...) return ..., ..., ..., ... end local function rec(n, ...) if n > 0 then return rec(n-1, m(...)) end return ... end return rec(7, 1, 2)",
-        b"local function up(n) local a = n; local function c() a = a + 1; if n > 0 then return up(n-1) end return a end return c() end return up(150)",
+        b"local t = {1,2,3}; for i=1,8 do t = {t, t, [i]=t} end; return #t",
+        # Lua 5.4 pure-core compiler/parser/VM edge coverage: <close>+goto, VARARGPREP, MULTRET, hex floats, UTF-8 escapes, long strings, upvalue closing
+        b"local function f(n, ...) if n > 0 then return f(n-1, ..., ...) end return ... end return f(10, 1, 2)",
+        b"local function g(n, ...) if n <= 0 then return ... end local a,b,c,d,e,f,x,y = ...; return g(n-1, 1,2,3,4,5,6,7,8, ...) end return g(36, 1)",
+        b"local function h(n) if n > 0 then return h(n-1), 1, 2, 3, 4, 5, 6, 7, 8 end return 0 end return h(48)",
+        b"local function tc(n, ...) if n > 0 then local x <close> = nil; return tc(n-1, 1, 2, ...) end return ... end return tc(48, 1)",
+        b"local function cgoto(n) ::top:: do local x <close> = nil; if n > 0 then n = n - 1; goto top end end return n end return cgoto(16)",
+        b"local x = 0x1.fp+10; local y = '\\u{41}\\z\n  \\x42'; local z = [==[nested [=[str]=]]==]; return x, #y, #z",
+        b"local a, b, c = 1, 2, 3; for k = 1, 10, 2 do a, b, c = b, c, a + k end; return a, b, c",
+        b"local function m(...) return ..., ..., ..., ... end local function rec(n, ...) if n > 0 then return rec(n-1, m(...)) end return ... end return rec(6, 1, 2)",
+        b"local function up(n) local a = n; local function c() a = a + 1; if n > 0 then return up(n-1) end return a end return c() end return up(40)",
         (b"local function big(" + b",".join(f"p{i}".encode("ascii") for i in range(190)) + b", ...) return p0, p189, ... end return big(1,2,3)"),
-        b"local a = {}; for i=1,250 do a[i] = i end; local function f(n, ...) if n > 0 then return f(n-1, a, ...) end return ... end return f(120, 1)",
+        b"local a = {}; for i=1,64 do a[i] = i end; local function f(n, ...) if n > 0 then return f(n-1, a, ...) end return ... end return f(32, 1)",
         # Stdlib-enabled Lua 5.4 templates (for harnesses that open standard libraries)
         b"local t = setmetatable({}, {__index=function() return 1 end}); return t.x",
         b"local co = coroutine.create(function(a) coroutine.yield(a+1) end); coroutine.resume(co, 1)",
@@ -525,6 +553,27 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"07070100000001000081a40000000000000000000000010000000000000004000000000000000000000000000000000000000200000000a\x00\x00\x00test",
         b"#mtree\n/set type=file uid=0 gid=0 mode=0644\na.txt size=4\n",
         b"!<arch>\na.txt/          0           0     0     100644  4         `\ntest",
+    ),
+    "compression_zstd": (
+        # RFC 8878 standard Zstd frames (raw, RLE, checksummed, multi-frame, skippable, compressed-block header)
+        _minimal_zstd_frame(b"hello world", rle=False, checksum=False),
+        _minimal_zstd_frame(b"A" * 64, rle=True, checksum=False),
+        _minimal_zstd_frame(b"checksum", rle=False, checksum=True),
+        _minimal_zstd_frame(b"a") + _minimal_zstd_frame(b"b"),
+        # RFC 8878 skippable frame (magic 0x184D2A50 + 4B size + payload) + Zstd frame
+        b"\x50\x2a\x4d\x18\x04\x00\x00\x00skip" + _minimal_zstd_frame(b"after"),
+        # Compressed block header (Last=1, Type=2 Compressed, size=12) + raw literals + sequences
+        b"\x28\xb5\x2f\xfd\x20\x08\x65\x00\x00\x20hello\x01\x00\x00\x00\x00\x00",
+        # Frame with Dict_ID_Flag=3 (4-byte dict ID) + Window_Descriptor
+        b"\x28\xb5\x2f\xfd\x03\x20\x01\x00\x00\x00\x09\x00\x00x",
+        # Standard Zstd legacy v0.1..v0.7 frames (0xFD2FB521..0xFD2FB527)
+        _minimal_zstd_legacy_frame(1, b"\x00\x00\x00\x00\x01\x00\x00\x00"),
+        _minimal_zstd_legacy_frame(2, b"\x00\x00\x00\x00\x02\x00\x00\x00"),
+        _minimal_zstd_legacy_frame(3, b"\x00\x00\x00\x00\x03\x00\x00\x00"),
+        _minimal_zstd_legacy_frame(4, b"\x00\x00\x00\x00\x04\x00\x00\x00"),
+        _minimal_zstd_legacy_frame(5, b"\x20\x00\x00\x00\x05\x00\x00\x00"),
+        _minimal_zstd_legacy_frame(6, b"\x20\x00\x00\x00\x06\x00\x00\x00"),
+        _minimal_zstd_legacy_frame(7, b"\x20\x00\x00\x00\x07\x00\x00\x00"),
     ),
     "generic_binary": (
         b"\x00",
@@ -704,6 +753,21 @@ _LANGUAGE_DICTS: dict[str, tuple[str, ...]] = {
         "for ", "in ", "while ", "repeat ", "until ", "do ", "goto ", "::lbl::",
         "...", "<const>", "<close>", "_ENV", "nil", "true", "false", "and ", "or ",
         "not ", "..", "//", "<<", ">>", "==", "~=", "<=", ">=", "()", "{}", "[]",
+        "0x1p10", "\\\\u{41}", "[=[", "]=]", "setmetatable", "__gc", "__close",
+        "__call", "__index", "__tostring", "pcall", "xpcall", "coroutine",
+        "collectgarbage", "error", "select",
+    ),
+    "compression_zstd": (
+        "\\x28\\xb5\\x2f\\xfd",
+        "\\x50\\x2a\\x4d\\x18",
+        "\\x21\\xb5\\x2f\\xfd",
+        "\\x22\\xb5\\x2f\\xfd",
+        "\\x23\\xb5\\x2f\\xfd",
+        "\\x24\\xb5\\x2f\\xfd",
+        "\\x25\\xb5\\x2f\\xfd",
+        "\\x26\\xb5\\x2f\\xfd",
+        "\\x27\\xb5\\x2f\\xfd",
+        "\\x37\\xa4\\x30\\xec",
     ),
     "xml": (
         "<?xml version='1.0'?>", "<!DOCTYPE ", "<!ELEMENT ", "<!ATTLIST ", "<!ENTITY ",

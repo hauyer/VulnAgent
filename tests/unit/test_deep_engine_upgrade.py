@@ -2276,6 +2276,121 @@ def test_vulngym_v9_workflow_supply_chain_cjk_account_and_high_sev_exec(tmp_path
     ), f"Expected os._exit(0) at line 7, got {[(p.sink_file, p.sink_line) for p in rep_py.packets]}"
 
 
+def test_vulngym_v10_security_binding_same_pkg_caller_and_data_producer_bridge(tmp_path: Path) -> None:
+    """VulnGym v10.0 must rank security-binding kwargs above storage paths,
+    preserve same-package exported callers of security helpers, and emit PDG
+    data-producer reverse call-dependence bridges (store -> handler)."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    # 1) Security-binding kwarg (`audience=`) outranks storage path (`DiskStore`)
+    p1 = tmp_path / "case1"
+    p1.mkdir()
+    (p1 / "helper.py").write_text("def noop():\n    return 1\n", encoding="utf-8")
+    (p1 / "oauth_proxy.py").write_text(
+        "def create_oauth_proxy(base_url, signing_key):\n"
+        "    if not base_url:\n"
+        "        raise ValueError('missing')\n"
+        "    jwt_issuer = JWTIssuer(\n"
+        "        issuer=str(base_url),\n"
+        "        audience=f'{str(base_url)}/mcp',\n"
+        "        signing_key=signing_key,\n"
+        "    )\n"
+        + "".join(f"    pad_{i} = {i}\n" for i in range(18))
+        + "    store = DiskStore(directory='oauth-proxy')\n"
+        + "    return jwt_issuer, store\n",
+        encoding="utf-8",
+    )
+    q1 = "OAuthProxy JWT audience binding oauth_proxy.py"
+    g1 = build_program_graph(p1, query_text=q1)
+    rep1 = analyze_business_logic(p1, graph=g1, query_text=q1, top_n=10)
+    assert any(
+        p.sink_file == "oauth_proxy.py" and p.sink_line in (5, 6, 7)
+        for p in rep1.packets
+    ), f"Expected JWTIssuer audience line 5-7, got {[(p.sink_file, p.sink_line) for p in rep1.packets]}"
+
+    # 2) Same-package exported caller of security helper (`utils.ts -> httpSecurity.ts`)
+    p2 = tmp_path / "case2" / "pkg" / "src"
+    p2.mkdir(parents=True)
+    (p2 / "httpSecurity.ts").write_text(
+        "export async function secureFetch(url: string) {\n"
+        "  if (!url.startsWith('https://')) throw new Error('denied');\n"
+        "  return fetch(url);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (p2 / "utils.ts").write_text(
+        "import { secureFetch } from './httpSecurity';\n"
+        "export async function crawlUrl(targetUrl: string) {\n"
+        "  return await secureFetch(targetUrl);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    q2 = "SSRF bypass in httpSecurity.ts secureFetch"
+    g2 = build_program_graph(tmp_path / "case2", query_text=q2)
+    rep2 = analyze_business_logic(tmp_path / "case2", graph=g2, query_text=q2, top_n=15)
+    assert any(
+        p.entry_file == "pkg/src/utils.ts" and p.sink_file == "pkg/src/httpSecurity.ts"
+        for p in rep2.packets
+    ), f"Expected same-package caller pair, got {[(p.entry_file, p.sink_file) for p in rep2.packets]}"
+
+    # 3) PDG data-producer bridge (`store.ts` -> `chat.ts` when `chat.ts` calls `store.ts`)
+    p3 = tmp_path / "case3"
+    (p3 / "config" / "sessions").mkdir(parents=True)
+    (p3 / "gateway").mkdir(parents=True)
+    (p3 / "config" / "sessions" / "store.ts").write_text(
+        "export function loadSessionStore(sessionFile: string) {\n"
+        "  if (!sessionFile) return null;\n"
+        "  return readFileSync(sessionFile);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (p3 / "gateway" / "chat.ts").write_text(
+        "import { loadSessionStore } from '../config/sessions/store';\n"
+        "export async function handleChatRequest(req: any) {\n"
+        "  const sessionFile = req.sessionFile;\n"
+        "  const data = loadSessionStore(sessionFile);\n"
+        "  return writeFileSync(sessionFile, data);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    q3 = "gateway arbitrary file write sessionFile path traversal chat.ts"
+    g3 = build_program_graph(p3, query_text=q3)
+    rep3 = analyze_business_logic(p3, graph=g3, query_text=q3, top_n=20)
+    assert any(
+        p.entry_file == "config/sessions/store.ts" and p.sink_file == "gateway/chat.ts"
+        for p in rep3.packets
+    ), f"Expected PDG data-producer bridge store->chat, got {[(p.entry_file, p.sink_file) for p in rep3.packets]}"
+
+
+def test_grammar_seeds_v5_zstd_frames_and_expanded_lua_dict() -> None:
+    """Grammar Seeds v5 must detect compression_zstd, emit RFC 8878 + legacy
+    Zstd frames & dictionary tokens, and include Lua 5.4 metatable/VM tokens."""
+    from vulnagent.sandbox.grammar_seeds import (
+        detect_input_families,
+        synthesize_language_dictionary,
+        synthesize_structural_seeds,
+    )
+
+    fams = detect_input_families("ZSTD_decompressDCtx(dctx, out, outSize, src, size);", fuzzer_name="simple_decompress")
+    assert "compression_zstd" in fams
+    zseeds = synthesize_structural_seeds(fams, max_seeds=32)
+    assert any(s.startswith(b"\x28\xb5\x2f\xfd") for s in zseeds)
+    assert any(s.startswith(b"\x23\xb5\x2f\xfd") for s in zseeds)
+    zdict = synthesize_language_dictionary(fams)
+    assert "\\x28\\xb5\\x2f\\xfd" in zdict
+    ldict = synthesize_language_dictionary(("lua",))
+    assert "setmetatable" in ldict and "<close>" in ldict
+    # Every backslash in a libFuzzer dict must be `\\`, `\"`, or `\xHH`
+    import re as _re
+    for dtext in (zdict, ldict):
+        for ln in dtext.splitlines():
+            inner = ln.strip()[1:-1]
+            for m in _re.finditer(r"\\(.)", inner):
+                assert m.group(1) in {"\\", '"', "x"}, f"Invalid libFuzzer dict escape in {ln!r}"
+
+
+
 
 
 

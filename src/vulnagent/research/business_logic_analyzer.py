@@ -86,10 +86,33 @@ _EXEC_SECURITY_CALL_RE = re.compile(
     r"replace\s*\(|encodeURI|quote\s*\(|urljoin\s*\(|os\._exit\s*\(|sys\.exit\s*\(|"
     r"subprocess\.|denied\w*|allow\w*|guard\w*|pairing\w*|publicKey|"
     r"resolve\w*Auth|verify\w*|check\w*|approval\w*|dispatch\w*\s*\(|"
+    r"reject\w*\s*\(|require\w*\s*\(|"
     r"readFile\w*|writeFile\w*|unlink\w*|rename\w*|realpath\w*|symlink\w*|"
     r"execFile\w*|spawn\w*|eval\s*\(|Function\s*\(|runInNewContext|createScript|"
     r"fetch\s*\(|axios\.|http\.request|https\.request|redirect\w*|webhook\w*|"
     r"timingSafeEqual|createHmac|decode\w*|sign\w*|query\s*\(|render\s*\(|compile\s*\()",
+    re.IGNORECASE,
+)
+_SECURITY_BINDING_KWARG_RE = re.compile(
+    r"\b(?:audience|issuer|signing_key|secret_key|allow_origins|allowed_hosts|"
+    r"verify_signature|verify_ssl|check_hostname)\s*=",
+    re.IGNORECASE,
+)
+_PRIMARY_DISPATCH_RE = re.compile(
+    r"\b(?:dispatcher\.dispatch|withTimeout)\s*\(|\.[A-Za-z_$]*dispatch\s*\(",
+    re.IGNORECASE,
+)
+_ERROR_RECOVERY_RE = re.compile(
+    r"\b(?:TimeoutError|AbortError|is\w*TimeoutError)\b",
+    re.IGNORECASE,
+)
+_DATA_PRODUCER_FILE_RE = re.compile(
+    r"(?:^|/)(?:[^/]*(?:store|storage|config|cache|settings|schema|repo|loader|database|db)[^/]*)\.[a-z]+$",
+    re.IGNORECASE,
+)
+_UTIL_WRAPPER_FILE_RE = re.compile(r"(?:^|/|[-_.])(?:util|utils|helper|helpers)(?:[-_.]|$)", re.IGNORECASE)
+_SECURITY_HELPER_FILE_RE = re.compile(
+    r"(?:security|policy|auth|guard|sanitiz|validat|crypto|csrf|ssrf|acl)",
     re.IGNORECASE,
 )
 _HIGH_SEV_EXEC_RE = re.compile(
@@ -451,6 +474,13 @@ class BusinessLogicSliceAnalyzer:
             tainted_vars.add(um.group(0).lower())
 
         ranked: list[tuple[float, int, list[str]]] = []
+        raw_stem = Path(sym.file).stem.lower()
+        self_file_stems = {
+            raw_stem,
+            raw_stem.replace("_", "-"),
+            raw_stem.replace("-", "_"),
+            re.sub(r"[^a-z0-9]+", "", raw_stem),
+        } - {"", "index", "main", "server", "app", "utils", "config"}
 
         for offset in range(n):
             ln = start + offset
@@ -503,7 +533,8 @@ class BusinessLogicSliceAnalyzer:
                             else (2.4 if kind in {"member", "variant"} else 1.4)
                         )
                     )
-                    exact_lit_score += weight * mult
+                    stem_scale = 0.15 if lit_low in self_file_stems else 1.0
+                    exact_lit_score += weight * mult * stem_scale
                     hits.append(lit_low)
             score += exact_lit_score
             # Immediate +-1 line neighborhood captures the guard/assignment right next to a literal.
@@ -514,7 +545,8 @@ class BusinessLogicSliceAnalyzer:
                 if kind == "filename":
                     continue
                 if lit_low not in hits and lit_low in ctx_blob:
-                    score += weight * 0.55
+                    stem_scale = 0.15 if lit_low in self_file_stems else 1.0
+                    score += weight * 0.55 * stem_scale
             dec_hits = len(_STRICT_SECURITY_OP_RE.findall(raw_line))
             if dec_hits:
                 score += min(3.2, dec_hits * 0.9)
@@ -528,6 +560,9 @@ class BusinessLogicSliceAnalyzer:
                 score += 1.8 if exact_lit_score > 0 else 0.7
             if _AUTH_DECISION_ASSIGN_RE.search(raw_line):
                 score += 6.0
+            sb_m = _SECURITY_BINDING_KWARG_RE.search(raw_line)
+            if sb_m:
+                score += 22.0 if exact_lit_score > 0 else 12.0
             has_exec_call = bool(_EXEC_SECURITY_CALL_RE.search(raw_line))
             if has_exec_call:
                 score += 2.6
@@ -537,6 +572,23 @@ class BusinessLogicSliceAnalyzer:
                     r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", raw_line
                 ):
                     score += 3.5
+            if _PRIMARY_DISPATCH_RE.search(raw_line):
+                # Multi-line dispatch calls (`dispatcher.dispatch({\n method, path, query, body`)
+                # pass tainted arguments on the next 1..5 lines.
+                disp_tainted = line_uses_taint
+                if not disp_tainted and tainted_vars:
+                    arg_win = "\n".join(lines[ln : min(end, ln + 6)])
+                    arg_toks = {tok.lower() for tok in _PARAM_IDENT_RE.findall(arg_win)}
+                    if arg_toks & tainted_vars:
+                        disp_tainted = True
+                if disp_tainted or has_exec_call or dec_hits:
+                    score += 18.0 if disp_tainted else 8.5
+            if _ERROR_RECOVERY_RE.search(raw_line):
+                score -= 6.0
+            elif offset >= 3:
+                prev_catch_win = "\n".join(lines[max(start - 1, ln - 7) : ln - 1])
+                if re.search(r"\bcatch\s*\(", prev_catch_win) and _ERROR_RECOVERY_RE.search(prev_catch_win):
+                    score -= 10.0
             if line_uses_taint:
                 if has_exec_call or has_ctrl or dec_hits:
                     score += 2.2
@@ -573,10 +625,23 @@ class BusinessLogicSliceAnalyzer:
         # none of the earlier guard picks already lands near an `await` call.
         await_cand: tuple[int, float, list[str]] | None = None
         if n >= 40:
+            fallback_await: tuple[int, float, list[str]] | None = None
             for sc, ln, hits in ranked:
                 if re.search(r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", lines[ln - 1]):
-                    await_cand = (ln, sc, hits)
-                    break
+                    # Prefer a primary-path `await` over one inside a `catch (err)`
+                    # timeout/error-recovery block.
+                    prev_win = "\n".join(lines[max(start - 1, ln - 8) : ln - 1])
+                    in_catch_recovery = bool(
+                        re.search(r"\bcatch\s*\(", prev_win)
+                        and _ERROR_RECOVERY_RE.search(prev_win)
+                    )
+                    if not in_catch_recovery:
+                        await_cand = (ln, sc, hits)
+                        break
+                    if fallback_await is None:
+                        fallback_await = (ln, sc, hits)
+            if await_cand is None:
+                await_cand = fallback_await
         primary_cap = cap - 1 if (await_cand is not None and cap >= 3) else cap
         for sc, ln, hits in ranked:
             if any(abs(ln - prev_ln) < min_sep for prev_ln, _psc, _ in picked):
@@ -1491,6 +1556,25 @@ class BusinessLogicSliceAnalyzer:
             top_ep_syms.append((ep_sc, esym))
             if len(top_ep_syms) >= 24:
                 break
+        # Also guarantee that monolithic route/handler dispatchers (`span >= 200`)
+        # from files already appearing in Stage 3 high-scoring packets participate
+        # in Stage 3b forward slicing so their direct security callees are never missed.
+        existing_ep_ids = {esym.id for _sc, esym in top_ep_syms}
+        stage3_handler_scores: dict[str, float] = {}
+        for pkt in packets:
+            if _HANDLER_FILE_RE.search(pkt.entry_file) and pkt.score > stage3_handler_scores.get(pkt.entry_file, 0.0):
+                stage3_handler_scores[pkt.entry_file] = pkt.score
+        for hf, hsc in sorted(stage3_handler_scores.items(), key=lambda it: (-it[1], it[0]))[:10]:
+            mono_cands = [
+                s for s in callables_by_file.get(hf, ())
+                if max(0, int(s.end_line or s.start_line or 1) - int(s.start_line or 1)) >= 200
+                and s.id not in existing_ep_ids
+                and (s.exported or s.kind == "route" or s.id in route_handler_ids)
+            ]
+            if mono_cands:
+                best_m = max(mono_cands, key=lambda s: (int(s.kind == "route"), int(s.exported), int(s.end_line or 0) - int(s.start_line or 0)))
+                existing_ep_ids.add(best_m.id)
+                top_ep_syms.append((hsc, best_m))
 
         for ep_sc, ep_sym in top_ep_syms:
             # For large monolithic dispatchers (`span >= 120`, e.g. WebSocket/HTTP
@@ -1555,9 +1639,19 @@ class BusinessLogicSliceAnalyzer:
                                         *sym_matched_lits.get(callee_sym.id, ()),
                                         *sym_matched_lits.get(ep_sym.id, ()),
                                     ]))[:8]
+                                    callee_ident_low = f"{callee_sym.file} {callee_sym.name}".lower()
+                                    callee_q_hits = sum(
+                                        1 for pt in priority_terms[:16]
+                                        if len(pt) >= 4 and pt in callee_ident_low
+                                    )
+                                    ep_is_mono_disp = (
+                                        max(0, int(ep_sym.end_line or ep_sym.start_line or 1) - int(ep_sym.start_line or 1)) >= 200
+                                    )
+                                    callee_q_bonus = min(10.0, callee_q_hits * 3.0) if ep_is_mono_disp else 0.0
                                     sc_fwd = (
                                         max(ep_sc * 0.85, cbase + 0.35 * ep_sc)
                                         + min(5.0, sec_hits * 0.5)
+                                        + callee_q_bonus
                                         + min(14.0, max(0.0, lsc_pt) * 0.55)
                                         + (3.5 if hops == 0 else 1.5)
                                         - idx_c * 0.4
@@ -1567,6 +1661,8 @@ class BusinessLogicSliceAnalyzer:
                         fq.append((callee_id, next_path))
             fwd_cands.sort(key=lambda item: (-item[0], len(item[3]), item[1].file, item[2]))
             emitted_fwd = 0
+            ep_span_cap = max(0, int(ep_sym.end_line or ep_sym.start_line or 1) - int(ep_sym.start_line or 1))
+            fwd_emit_cap = 5 if ep_span_cap >= 200 else 2
             seen_fwd_files: set[str] = set()
             for sc_fwd, callee_sym, cln_pt, next_path, m_lits in fwd_cands:
                 if callee_sym.file in seen_fwd_files:
@@ -1590,7 +1686,7 @@ class BusinessLogicSliceAnalyzer:
                 ):
                     seen_fwd_files.add(callee_sym.file)
                     emitted_fwd += 1
-                    if emitted_fwd >= 2:
+                    if emitted_fwd >= fwd_emit_cap:
                         break
 
         # Stage 3c: Bidirectional Meet-in-the-Middle & CHA Polymorphic Bridge.
@@ -1960,6 +2056,167 @@ class BusinessLogicSliceAnalyzer:
                     transitive_emitted += 1
                     break
 
+        # Same-package direct exported caller preservation for Top-5 security-helper
+        # modules (e.g. `packages/components/src/utils.ts:crawl -> httpSecurity.ts:secureFetch`),
+        # ensuring co-located package entrypoints are not starved by distant callers.
+        same_pkg_emitted = 0
+        for co_f in top_bridge_files[:5]:
+            if same_pkg_emitted >= 2:
+                break
+            if not _SECURITY_HELPER_FILE_RE.search(co_f):
+                continue
+            co_parent = str(Path(co_f).parent).replace("\\", "/")
+            if any(
+                ep_x != co_f and str(Path(ep_x).parent).replace("\\", "/") == co_parent
+                for ep_x, sf_x in existing_file_pairs
+                if sf_x == co_f
+            ):
+                continue
+            co_syms_f = callables_by_file.get(co_f, ())
+            co_entry_sp = file_best_co_sym.get(co_f)
+            if not co_syms_f or co_entry_sp is None:
+                continue
+            co_comb_sp, _co_sym_sp, _co_ln_sp, _ = co_entry_sp
+            direct_same_pkg: list[tuple[int, float, float, SymbolNode, SymbolNode, int]] = []
+            for cs_sp in co_syms_f:
+                for caller_id, _cln in rev_edges.get(cs_sp.id, ()):
+                    caller_sym = self.graph.get_symbol(caller_id)
+                    if (
+                        caller_sym is None
+                        or caller_sym.file == co_f
+                        or caller_sym.language == "external"
+                        or caller_sym.kind not in {"function", "method", "route"}
+                        or (caller_sym.file, co_f) in existing_file_pairs
+                    ):
+                        continue
+                    if str(Path(caller_sym.file).parent).replace("\\", "/") != co_parent:
+                        continue
+                    if not (caller_sym.exported or caller_sym.id in public_api_ids or _ENTRY_NAME_RE.match(caller_sym.name)):
+                        continue
+                    c_pt = sym_best_crit.get(cs_sp.id)
+                    use_cln = c_pt[0] if c_pt is not None else int(cs_sp.start_line or 1)
+                    rank_sc = (
+                        sym_base_scores.get(cs_sp.id, 0.0)
+                        + sym_base_scores.get(caller_sym.id, 0.0) * 0.5
+                        + (3.0 if caller_sym.exported else 0.0)
+                    )
+                    direct_same_pkg.append((
+                        1 if _HANDLER_FILE_RE.search(caller_sym.file) else 0,
+                        file_query_score.get(caller_sym.file, 0.0),
+                        rank_sc,
+                        caller_sym,
+                        cs_sp,
+                        use_cln,
+                    ))
+            if not direct_same_pkg:
+                continue
+            direct_same_pkg.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3].file, item[3].start_line, item[4].start_line))
+            _ih, _fq, _rsc, best_caller, best_callee, best_cln = direct_same_pkg[0]
+            sp_sc = max(file_best_pkt_score.get(co_f, 0.0), co_comb_sp) - 3.0
+            sp_lits = list(dict.fromkeys([
+                *sym_matched_lits.get(best_callee.id, ()),
+                *sym_matched_lits.get(best_caller.id, ()),
+            ]))[:8]
+            if _emit_packet(
+                entry_sym=best_caller,
+                resolved_entry_line=int(best_caller.start_line or 1),
+                co_sym=best_callee,
+                crit_line=best_cln,
+                fwd_path=[best_caller.id, best_callee.id],
+                ekind="same_pkg_caller",
+                raw_score=sp_sc,
+                matched_lits=sp_lits,
+            ):
+                existing_file_pairs.add((best_caller.file, co_f))
+                same_pkg_emitted += 1
+
+        # PDG Data-Producer Reverse Call-Dependence Bridge: for the top-ranked
+        # handler/gateway files `dst_f`, walk up to 3 forward call hops to find
+        # query-relevant data-store/config-loader files `src_f` (`dst -> ... -> src`)
+        # whose persistent/config state flows into `dst_f`; emit `(src_f -> dst_f)`.
+        data_prod_emitted = 0
+        for dst_f in top_bridge_files[:5]:
+            if data_prod_emitted >= 2:
+                break
+            if (
+                dst_f not in file_best_pkt_score
+                or not _HANDLER_FILE_RE.search(dst_f)
+                or _DATA_PRODUCER_FILE_RE.search(dst_f)
+            ):
+                continue
+            dst_entry = file_best_co_sym.get(dst_f)
+            if dst_entry is None:
+                continue
+            dst_ids = [
+                s.id for s in sorted(
+                    callables_by_file.get(dst_f, ()),
+                    key=lambda sym: (-sym_base_scores.get(sym.id, 0.0), sym.start_line),
+                )[:48]
+            ]
+            if not dst_ids:
+                continue
+            # Single bounded 3-hop forward BFS from `dst_f` to locate reachable
+            # query-relevant data-producer files.
+            q_dp: deque[tuple[str, list[str]]] = deque([(eid, [eid]) for eid in dst_ids])
+            seen_dp: set[str] = set(dst_ids)
+            best_dp_by_file: dict[str, tuple[float, SymbolNode, list[str]]] = {}
+            while q_dp:
+                cid, cpath = q_dp.popleft()
+                if len(cpath) - 1 >= 3:
+                    continue
+                for nid, _ln in fwd_edges.get(cid, ()):
+                    if nid in seen_dp:
+                        continue
+                    seen_dp.add(nid)
+                    if len(seen_dp) > 520:
+                        break
+                    nsym = self.graph.get_symbol(nid)
+                    if nsym is None or nsym.language == "external" or nsym.kind not in {"function", "method", "route"}:
+                        continue
+                    npath = [*cpath, nid]
+                    nf = nsym.file
+                    if (
+                        nf != dst_f
+                        and (nf, dst_f) not in existing_file_pairs
+                        and _DATA_PRODUCER_FILE_RE.search(nf)
+                        and not _UTIL_WRAPPER_FILE_RE.search(nf)
+                    ):
+                        fq_sc = max(file_best_pkt_score.get(nf, 0.0), file_query_score.get(nf, 0.0) * 1.5)
+                        if fq_sc > 0:
+                            cand_rank = fq_sc + sym_base_scores.get(nid, 0.0) - 2.0 * (len(npath) - 1)
+                            prev = best_dp_by_file.get(nf)
+                            if prev is None or cand_rank > prev[0]:
+                                best_dp_by_file[nf] = (cand_rank, nsym, npath)
+                    if len(npath) - 1 < 3:
+                        q_dp.append((nid, npath))
+            if not best_dp_by_file:
+                continue
+            ranked_dp = sorted(best_dp_by_file.items(), key=lambda it: (-it[1][0], it[0]))
+            src_f, (_cr, src_node, rev_call_path) = ranked_dp[0]
+            dst_comb, dst_sym_best, dst_ln_best, _ = dst_entry
+            dp_sc = max(
+                0.48 * max(file_best_pkt_score.get(src_f, 0.0), file_query_score.get(src_f, 0.0) * 1.5)
+                + 0.50 * max(file_best_pkt_score[dst_f], dst_comb)
+                + 2.0,
+                file_best_pkt_score[dst_f] - 4.0,
+            )
+            dp_lits = list(dict.fromkeys([
+                *sym_matched_lits.get(src_node.id, ()),
+                *sym_matched_lits.get(dst_sym_best.id, ()),
+            ]))[:8]
+            if _emit_packet(
+                entry_sym=src_node,
+                resolved_entry_line=int(src_node.start_line or 1),
+                co_sym=dst_sym_best,
+                crit_line=dst_ln_best,
+                fwd_path=list(reversed(rev_call_path)),
+                ekind="data_producer_call",
+                raw_score=dp_sc,
+                matched_lits=dp_lits,
+            ):
+                existing_file_pairs.add((src_f, dst_f))
+                data_prod_emitted += 1
+
         packets.sort(
             key=lambda p: (
                 -p.score,
@@ -1974,6 +2231,23 @@ class BusinessLogicSliceAnalyzer:
         # monolithic handlers keep sibling functions intact, <=3 per cross-file pair,
         # and <=7 per sink_file with at most 4 self-loops so cross-file pairs always
         # retain dedicated slots).
+        # When a file contains 2+ co-equal same-file handlers (second distinct
+        # symbol scores >=75% of the top symbol), cap each symbol at 2 same-file
+        # slots so one handler cannot monopolize 3 of 4 file slots and starve its sibling.
+        same_file_sym_best: dict[str, dict[tuple[str, str], float]] = {}
+        for pkt in packets:
+            if pkt.entry_file == pkt.sink_file and pkt.hop_count == 0:
+                spk_i = (pkt.entry_node, pkt.sink_symbol)
+                fmap = same_file_sym_best.setdefault(pkt.sink_file, {})
+                if pkt.score > fmap.get(spk_i, -1.0):
+                    fmap[spk_i] = pkt.score
+        multi_handler_files: set[str] = set()
+        for sf_k, fmap in same_file_sym_best.items():
+            if len(fmap) >= 2:
+                top_two = sorted(fmap.values(), reverse=True)[:2]
+                if top_two[0] > 0 and top_two[1] >= top_two[0] * 0.75:
+                    multi_handler_files.add(sf_k)
+
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         same_file_sink_counts: dict[str, int] = {}
@@ -1985,7 +2259,11 @@ class BusinessLogicSliceAnalyzer:
             pk = (pkt.entry_file, pkt.sink_file)
             is_same_file = pkt.entry_file == pkt.sink_file
             spk = (pkt.entry_node, pkt.sink_symbol)
-            spk_cap = 3 if (pkt.hop_count == 0 and is_same_file) else 2
+            spk_cap = (
+                2
+                if (pkt.hop_count == 0 and is_same_file and pkt.sink_file in multi_handler_files)
+                else (3 if (pkt.hop_count == 0 and is_same_file) else 2)
+            )
             pair_cap = 4 if is_same_file else 3
             sf_loc = (pkt.sink_file, pkt.sink_line)
             if (
