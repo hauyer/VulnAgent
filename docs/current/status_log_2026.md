@@ -4,6 +4,18 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Overnight Upgrade v10：平衡 UAF 双栈上下文 + `Grammar Seeds v6` 与自动语言字典（10 引擎盲测 `ft` 达 `59,022 = 3.89×`，3 靶创全时覆盖新高，`65393` 6 轮 0-pending 边界实测）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `35309488`（`patch_investigator.py` `_build_local_crash_context` 为 UAF 显式平分活动崩溃帧与最外层非分配器 `freed-by` 调用帧；`run_patch_loop.py` 对齐 `--planner-timeout-seconds` 默认 `120s→180s` 消除深轮超时未核对；`grammar_seeds.py` 新增有界纯核 Lua 5.4 栈/变参/`MULTRET`/`<close>` 模板与 `synthesize_language_dictionary` 标准格式字典生成器，并补充 2 组单测）。全部证据落盘于 `artifacts/overnight_v10_20261226/overnight_v10_report.md`、`blind_v6_dict_hunt/summary.json`、`boss4_65393_quickjs_v5/`。
+
+- **0-Token 盲测发现 v6 + 自动语言字典（全时覆盖新高）**：
+  - `arvo_31541_lua`（`fuzz_lua` + `lua.dict`，193.2s，99,851 execs）：**`cov=1,985, ft=12,039`（空白基线 `2,264` 的 `5.32×`）**；
+  - `arvo_1972_libxml2`（`xml.dict`，123.7s）：**`cov=4,492, ft=20,731`（空白基线 `4,907` 的 `4.22×`）**；
+  - `arvo_37575_libexif`（`exif.dict`，122.5s）：**`cov=337, ft=2,556`（空白基线 `499` 的 `5.12×`）**；
+  - 10 引擎 libFuzzer 舰队总 `ft` 推进至 **`59,022（空白 15,161 的 3.89×）`**；合并 12 引擎（10 libFuzzer + 2 `per_file_afl`）0-Token 真盲破达 **`7/12（58.3%）`**，3 靶 0-Token 盲破端到端 strict 闭环（`61235`/`12466`/`23153`）。
+- **终极 Boss #13 `arvo:65393`（`quickjs`，`boss4_65393_quickjs_v5`，6 轮）**：180s 深轮超时修复彻底消除 pending（账本 `_external/model_spend_overnight_v10_65393_20261226.sqlite3`：**46 次 `settled` / 263,152 tokens / 0 pending / 0 reserved**）；R3–R6 全部达成 `verified=true`、`ft 3530→3533`、`LSan=clean`、`0/24` Layer-A 变体崩并稳定组合 3-Hunk 补丁，但 `deepseek-v4-flash` 在完整可见 `build_backtrace:6520` + `JS_ThrowError2:6618` 双栈下仍未根除第 4 预存 OOM UAF，按 fail-closed 如实保持 `strict_verified=false`；全舰队维持 **`12/14 (85.7%) full_3_layer`**（12/12 全自主 strict）。
+- **快速离线门禁（`REMOTE_*=false`）**：定向单元 + 验证 + 契约 + 架构 **191 passed（280.88s）** + 有界 Lua 修复后 `test_deep_engine_upgrade.py` **28 passed（4.63s）**；交付 `CHECK OK`；证据审计 **10/10 严格 / 12/12 原件 / 0 缺失**；前端 `lint rc=0`、**20/20 passed**；Docker 0 残留容器。
+
 ## 2026-12-26 Overnight Upgrade v9：跨线程 UAF 终极 Boss `arvo:395207094` 一轮秒破 + `arvo:23153` 第三例 0-Token 真 `afl-fuzz` 盲破→strict 闭环（自主 strict `10→12`、`12/14 full_3_layer`、`manifest8` 0-Token `L15=6/8`）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `8d1da808`（`PatchInvestigationAgent` 新增增量修复活动崩溃自动切换 `_extract_active_crash_excerpt` / `_build_local_crash_context`，当 Stress/递进暴露新缺陷时将 `CInvariantRepairAnalyzer` 与局部源码窗口自动切换至新活动崩溃并锁定已修复基线函数；`run_patch_loop.py` 在 `no_diff`/`semantic_rejected` 时保留上一轮真实运行期失败栈；`StructuralGrammarSeedEngine v5` 新增保校验和结构变异器 `repair_format_checksums` 自动重算 PNG 分块 CRC32 与 RAR5 头 CRC32 / LZ 块 XOR 校验和，扩充 RFC 2083 PNG/W3C DTD/纯核 Lua 5.4 语法种子）与 `7afb7110`（01-VulnGym 静态内核 v2.5：`BusinessLogicSliceAnalyzer` 新增 2-hop barrel re-export 反向模块导入追踪、单文件大型处理器自环保留与更细粒度决策行定位 `cap=3, min_sep=4`，同时保持 `pair_counts<2` 子系统多样性并补充 3 组 v9 回归单测）。全部证据与总报落盘于 `artifacts/overnight_v9_20261226/summary.json`、`overnight_v9_report.md`、`fleet_14_defensive_closure_v7.json`。
