@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import hashlib
 import importlib
+import json
 import logging
 import math
 import os
@@ -3028,6 +3029,7 @@ class MultiLangProgramGraph:
         self._method_index: dict[tuple[str, str], list[SymbolNode]] = {}
         self._go_dir_index: dict[tuple[str, str], list[SymbolNode]] = {}
         self._go_pkg_files: dict[str, list[str]] = {}
+        self._ts_workspace_pkgs: dict[str, str] = {}
         self._c_fptr_index: dict[str, list[str]] = {}
         self._call_resolve_cache: dict[tuple[str, str, str], str | None] = {}
         self._routes: tuple[RouteSpec, ...] = ()
@@ -3110,6 +3112,33 @@ class MultiLangProgramGraph:
             values.sort(key=lambda item: (item.start_line, item.end_line, item.id))
 
         self._indexed_set = set(self.files_indexed)
+        # Index monorepo JS/TS workspace packages (`packages/*/package.json`,
+        # `extensions/*/package.json`, `apps/*/package.json`, `libs/*/package.json`)
+        # so cross-package imports (`from 'pkg-name'` / `from '@scope/pkg/sub'`)
+        # resolve deterministically without hardcoding project names.
+        for ws_parent in ("packages", "extensions", "apps", "libs"):
+            ws_dir = self.root / ws_parent
+            if not ws_dir.is_dir():
+                continue
+            try:
+                children = sorted(ws_dir.iterdir())
+            except OSError:
+                continue
+            for pkg_dir in children:
+                if not pkg_dir.is_dir():
+                    continue
+                pkg_json = pkg_dir / "package.json"
+                if not pkg_json.is_file():
+                    continue
+                try:
+                    meta = json.loads(pkg_json.read_text(encoding="utf-8", errors="ignore"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(meta, dict):
+                    continue
+                pkg_name = str(meta.get("name") or "").strip()
+                if pkg_name and pkg_name not in self._ts_workspace_pkgs:
+                    self._ts_workspace_pkgs[pkg_name] = f"{ws_parent}/{pkg_dir.name}"
         # O(1) suffix/method indexes: the old linear scans of all files/nodes
         # dominated large-repo build time (tens of seconds per repository).
         for rel in sorted(self._indexed_set):
@@ -3342,7 +3371,51 @@ class MultiLangProgramGraph:
                     return matches[0]
             return None
         if language in {"javascript", "typescript"}:
-            return _resolve_ts_relative_spec(caller_file, spec, self._indexed_set)
+            resolved_rel = _resolve_ts_relative_spec(caller_file, spec, self._indexed_set)
+            if resolved_rel:
+                return resolved_rel
+            if not spec.startswith(".") and self._ts_workspace_pkgs:
+                return self._resolve_ts_workspace_spec(spec)
+            return None
+        return None
+
+    def _resolve_ts_workspace_spec(self, spec: str) -> str | None:
+        """Resolve a monorepo JS/TS workspace package import (e.g. ``pkg`` or ``@scope/pkg/sub``)."""
+        clean = str(spec or "").strip()
+        if not clean:
+            return None
+        pkg_dir = self._ts_workspace_pkgs.get(clean)
+        subpath = ""
+        if pkg_dir is None:
+            parts = clean.split("/")
+            if clean.startswith("@") and len(parts) >= 2:
+                pkg_key = "/".join(parts[:2])
+                pkg_dir = self._ts_workspace_pkgs.get(pkg_key)
+                subpath = "/".join(parts[2:])
+            elif len(parts) >= 2:
+                pkg_dir = self._ts_workspace_pkgs.get(parts[0])
+                subpath = "/".join(parts[1:])
+        if not pkg_dir:
+            return None
+        if not subpath:
+            for cand in (
+                f"{pkg_dir}/src/index.ts",
+                f"{pkg_dir}/src/index.tsx",
+                f"{pkg_dir}/src/index.js",
+                f"{pkg_dir}/index.ts",
+                f"{pkg_dir}/index.js",
+            ):
+                if cand in self._indexed_set:
+                    return cand
+            return None
+        sub = subpath.lstrip("/")
+        for base in (f"{pkg_dir}/src/{sub}", f"{pkg_dir}/{sub}"):
+            if base in self._indexed_set:
+                return base
+            for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.js"):
+                cand = f"{base}{ext}"
+                if cand in self._indexed_set:
+                    return cand
         return None
 
     def _find_in_file(
@@ -3438,8 +3511,18 @@ class MultiLangProgramGraph:
             if nested:
                 return self._find_in_file(nested, parts[-1])
         if imported_name == "default" and module_file:
+            if len(parts) >= 2:
+                member = self._find_in_file(module_file, parts[-1])
+                if member:
+                    return member
             candidates = self._symbols_by_file.get(module_file, [])
             exported = [item for item in candidates if item.exported and item.kind in {"function", "class"}]
+            if len(parts) >= 2:
+                for cls_item in exported or candidates:
+                    if cls_item.kind == "class":
+                        method = self._find_method(module_file, cls_item.name, parts[-1])
+                        if method:
+                            return method
             if exported:
                 return exported[0].id
             functions = [item for item in candidates if item.kind in {"function", "class"}]

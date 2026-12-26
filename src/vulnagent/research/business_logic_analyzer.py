@@ -131,7 +131,7 @@ _ENTRY_NAME_RE = re.compile(
     r"put|delete|update)[A-Z_]",
 )
 _HANDLER_FILE_RE = re.compile(
-    r"(?:handler|route|router|server|gateway|middleware|auth|command|action|"
+    r"(?:handler|webhook|route|router|server|gateway|middleware|auth|command|action|"
     r"tool|proxy|session|approval|policy|dispatch|controller|endpoint|api|ws|rpc|mcp)",
     re.IGNORECASE,
 )
@@ -141,6 +141,27 @@ _GUARD_SIGNAL_RE = re.compile(
     r"timingSafeEqual|validatePath|isSafe|canonicalize|realpath|startsWith)\b",
     re.IGNORECASE,
 )
+_METHOD_CALL_RE = re.compile(r"\.([A-Za-z_$][A-Za-z0-9_$]{5,48})\s*\(")
+_COMMON_STDLIB_METHODS = frozenset({
+    "forEach", "filter", "reduce", "splice", "concat", "includes", "startsWith",
+    "endsWith", "indexOf", "lastIndexOf", "replace", "replaceAll", "toString",
+    "valueOf", "toLowerCase", "toUpperCase", "trimStart", "trimEnd", "charAt",
+    "charCodeAt", "substring", "localeCompare", "hasOwnProperty", "stringify",
+    "entries", "values", "append", "delete", "remove", "create", "update",
+    "select", "insert", "resolve", "reject", "finally", "dispatchEvent",
+    "addEventListener", "removeEventListener", "setHeader", "getHeader",
+    "status", "json", "format", "debug", "error", "trace", "assert",
+    "encode", "decode", "assign", "freeze", "defineProperty",
+})
+
+
+def _same_subsystem_prefix(file_a: str, file_b: str) -> bool:
+    """Return True when two files belong to the same non-trivial subsystem (e.g. ``extensions/voice-call/*``)."""
+    pa = [p for p in str(file_a or "").replace("\\", "/").split("/") if p]
+    pb = [p for p in str(file_b or "").replace("\\", "/").split("/") if p]
+    if len(pa) < 3 or len(pb) < 3:
+        return False
+    return pa[0] == pb[0] and pa[1] == pb[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -694,6 +715,9 @@ class BusinessLogicSliceAnalyzer:
 
         scored_co: list[tuple[float, SymbolNode, int, list[str]]] = []
         file_active_syms: dict[str, int] = {}
+        sym_base_scores: dict[str, float] = {}
+        sym_matched_lits: dict[str, list[str]] = {}
+        sym_best_crit: dict[str, tuple[int, float, list[str]]] = {}
         symbols_scored = 0
         for sym in all_callables:
             if sym.file not in active_files:
@@ -735,7 +759,11 @@ class BusinessLogicSliceAnalyzer:
             if distinct_hits >= 2:
                 sym_score += min(10.0, (distinct_hits - 1) * 3.0)
 
+            sym_base_scores[sym.id] = sym_score
+            sym_matched_lits[sym.id] = list(dict.fromkeys(matched))[:8]
             crit_points = self._pinpoint_critical_lines(sym, lines, lit_weights, max_points=3)
+            if crit_points:
+                sym_best_crit[sym.id] = crit_points[0]
             for idx_pt, (crit_line, line_score, line_lits) in enumerate(crit_points):
                 all_matched = list(dict.fromkeys([*line_lits, *matched]))[:8]
                 # Blend symbol-level score with local statement-level relevance so
@@ -793,19 +821,25 @@ class BusinessLogicSliceAnalyzer:
         if not top_co:
             return BusinessLogicReport(root=str(self.root), symbols_scored=symbols_scored)
 
-        # 3. Build reverse call index + 1-hop reverse module-import index.
+        # 3. Build bidirectional call indexes + bidirectional module-import indexes.
         rev_edges: dict[str, list[tuple[str, int]]] = {}
+        fwd_edges: dict[str, list[tuple[str, int]]] = {}
         for u, v, attrs in self.graph.graph.edges(data=True):
             if not attrs.get("resolved"):
                 continue
             su, sv = str(u), str(v)
             if su == sv or sv.startswith("external:"):
                 continue
-            rev_edges.setdefault(sv, []).append((su, int(attrs.get("line", 0) or 0)))
+            ln_e = int(attrs.get("line", 0) or 0)
+            rev_edges.setdefault(sv, []).append((su, ln_e))
+            fwd_edges.setdefault(su, []).append((sv, ln_e))
         for vals in rev_edges.values():
+            vals.sort()
+        for vals in fwd_edges.values():
             vals.sort()
 
         rev_file_imports: dict[str, list[str]] = {}
+        fwd_file_imports: dict[str, list[str]] = {}
         imports_map = getattr(self.graph, "_imports", {}) or {}
         resolve_mod = getattr(self.graph, "_resolve_module_file", None)
         resolve_go_pkg = getattr(self.graph, "_resolve_go_package_files", None)
@@ -834,6 +868,7 @@ class BusinessLogicSliceAnalyzer:
                         if target_file and target_file != caller_file and target_file not in seen_targets:
                             seen_targets.add(target_file)
                             rev_file_imports.setdefault(target_file, []).append(caller_file)
+                            fwd_file_imports.setdefault(caller_file, []).append(target_file)
             # Also trace 1-hop re-export barrels (`export ... from './sub'` in TS/JS or
             # `__init__.py` in Python) so callers importing through barrel files link to the sink.
             reexport_re = re.compile(
@@ -852,8 +887,13 @@ class BusinessLogicSliceAnalyzer:
                         cur = rev_file_imports.setdefault(target_file, [])
                         if barrel_file not in cur:
                             cur.append(barrel_file)
-            # Rank reverse importers by query + handler relevance (never alphabetically).
+                        fcur = fwd_file_imports.setdefault(barrel_file, [])
+                        if target_file not in fcur:
+                            fcur.append(target_file)
+            # Rank reverse & forward importers by query + handler relevance (never alphabetically).
             for vals in rev_file_imports.values():
+                vals.sort(key=_imp_rank_key)
+            for vals in fwd_file_imports.values():
                 vals.sort(key=_imp_rank_key)
             # Build 2-hop reverse module-import index (sink <- barrel/controller/helper <- route/entry).
             rev_file_imports_2hop: dict[str, list[str]] = {}
@@ -878,6 +918,13 @@ class BusinessLogicSliceAnalyzer:
             vals.sort(key=lambda s: (s.start_line, s.id))
 
         route_handler_ids = {r.handler_id for r in self.graph.routes if r.handler_id}
+        route_by_handler_id: dict[str, list[Any]] = {}
+        routes_by_file: dict[str, list[Any]] = {}
+        for rspec in self.graph.routes:
+            if rspec.handler_id:
+                route_by_handler_id.setdefault(rspec.handler_id, []).append(rspec)
+            if rspec.file:
+                routes_by_file.setdefault(rspec.file, []).append(rspec)
         public_api_ids = {a.node_id for a in self.graph.public_apis if a.node_id}
         cwe_guess = _guess_cwe(self.query_text)
 
@@ -930,6 +977,109 @@ class BusinessLogicSliceAnalyzer:
 
         packets: list[BusinessLogicPacket] = []
         seen_pair_keys: set[tuple[str, int, str, int]] = set()
+        route_promo_counts: dict[tuple[str, str], int] = {}
+
+        def _emit_packet(
+            *,
+            entry_sym: SymbolNode,
+            resolved_entry_line: int,
+            co_sym: SymbolNode,
+            crit_line: int,
+            fwd_path: list[str],
+            ekind: str,
+            raw_score: float,
+            matched_lits: Sequence[str],
+            entry_file_override: str = "",
+            entry_node_override: str = "",
+            entry_label_override: str = "",
+        ) -> bool:
+            ef = entry_file_override or entry_sym.file
+            pair_key = (ef, resolved_entry_line, co_sym.file, crit_line)
+            if pair_key in seen_pair_keys:
+                return False
+            seen_pair_keys.add(pair_key)
+
+            path_nodes = [
+                n for nid in fwd_path if (n := self.graph.get_symbol(nid)) is not None
+            ]
+            taint_proven, tainted_vars = self._check_taint(
+                entry_sym, co_sym, crit_line, path_nodes
+            )
+            final_score = raw_score + (2.5 if taint_proven else -1.0)
+
+            snippets: list[dict[str, Any]] = []
+            guards: list[dict[str, Any]] = []
+            for pnode in path_nodes[:4]:
+                sn = self._snippet(pnode.file, pnode.start_line, min(pnode.end_line, pnode.start_line + 45))
+                if sn is not None:
+                    snippets.append(sn)
+                    for gm in _GUARD_SIGNAL_RE.finditer(sn["text"]):
+                        guards.append({
+                            "kind": "business_logic",
+                            "pattern": gm.group(0),
+                            "file": pnode.file,
+                            "line": pnode.start_line + sn["text"].count("\n", 0, gm.start()),
+                            "source_sha256": sn["sha256"],
+                        })
+                        if len(guards) >= 6:
+                            break
+            edges_out: list[dict[str, Any]] = []
+            for left, right in zip(fwd_path, fwd_path[1:]):
+                attrs = self.graph.graph.get_edge_data(left, right) or {}
+                edges_out.append({
+                    "caller": left,
+                    "callee": right,
+                    "line": int(attrs.get("line", 0) or 0),
+                    "resolved": bool(attrs.get("resolved", False)),
+                })
+            enode = entry_node_override or entry_sym.id
+            elabel = entry_label_override or f"{entry_sym.qualname} ({ef}:{resolved_entry_line})"
+            seed_str = f"bl|{enode}|{resolved_entry_line}|{co_sym.id}|{crit_line}|{'->'.join(fwd_path)}"
+            pid = "logic-" + hashlib.sha256(seed_str.encode("utf-8")).hexdigest()[:16]
+            packets.append(BusinessLogicPacket(
+                packet_id=pid,
+                entry_kind=ekind,
+                entry_label=elabel,
+                entry_node=enode,
+                entry_file=ef,
+                entry_line=resolved_entry_line,
+                sink_kind="business_logic",
+                sink_symbol=co_sym.qualname,
+                sink_file=co_sym.file,
+                sink_line=crit_line,
+                call_path=tuple(fwd_path),
+                hop_count=max(0, len(fwd_path) - 1),
+                cwe_guess=cwe_guess,
+                taint_proven=taint_proven,
+                tainted_vars=tainted_vars,
+                matched_literals=tuple(matched_lits),
+                guards=tuple(guards),
+                unguarded=not guards,
+                score=round(final_score, 4),
+                snippets=tuple(snippets),
+                edges=tuple(edges_out),
+            ))
+            return True
+
+        def _best_route_in_file(route_file: str, co_sym: SymbolNode) -> Any | None:
+            rlist = routes_by_file.get(route_file) or []
+            if not rlist:
+                return None
+            co_low = co_sym.name.lower()
+            best_r = None
+            best_sc = -1.0
+            for rspec in rlist:
+                rtxt = f"{rspec.method} {rspec.path} {rspec.handler}".lower()
+                sc = 0.0
+                if len(co_low) >= 4 and co_low in rtxt:
+                    sc += 15.0
+                for low, w, _k in lit_weights[:14]:
+                    if low in rtxt:
+                        sc += min(8.0, w * 0.65)
+                if sc > best_sc:
+                    best_sc = sc
+                    best_r = rspec
+            return best_r if best_sc > 0 else rlist[0]
 
         for co_score, co_sym, crit_line, matched_lits in top_co:
             # BFS upward from co_sym to collect entry points up to max_hops.
@@ -1170,71 +1320,409 @@ class BusinessLogicSliceAnalyzer:
                                     resolved_entry_line = ln_ep
                                 break
 
-                pair_key = (entry_sym.file, resolved_entry_line, co_sym.file, crit_line)
-                if pair_key in seen_pair_keys:
+                if not _emit_packet(
+                    entry_sym=entry_sym,
+                    resolved_entry_line=resolved_entry_line,
+                    co_sym=co_sym,
+                    crit_line=crit_line,
+                    fwd_path=fwd_path,
+                    ekind=ekind,
+                    raw_score=raw_score,
+                    matched_lits=matched_lits,
+                ):
                     continue
-                seen_pair_keys.add(pair_key)
-
-                path_nodes = [
-                    n for nid in fwd_path if (n := self.graph.get_symbol(nid)) is not None
+                # Stage 3a: Cross-file route-registration promotion. When an Express/
+                # Fastify/FastAPI/Gin route in another file (`account.route.ts`) binds
+                # `entry_sym` (`account.controller.ts:resetPassword`), promote the exact
+                # route registration line as a dedicated external entry point.
+                ext_routes = [
+                    r for r in route_by_handler_id.get(entry_sym.id, ())
+                    if r.file and r.file != entry_sym.file
                 ]
-                taint_proven, tainted_vars = self._check_taint(
-                    entry_sym, co_sym, crit_line, path_nodes
-                )
-                final_score = raw_score + (2.5 if taint_proven else -1.0)
-
-                snippets: list[dict[str, Any]] = []
-                guards: list[dict[str, Any]] = []
-                for pnode in path_nodes[:4]:
-                    sn = self._snippet(pnode.file, pnode.start_line, min(pnode.end_line, pnode.start_line + 45))
-                    if sn is not None:
-                        snippets.append(sn)
-                        for gm in _GUARD_SIGNAL_RE.finditer(sn["text"]):
-                            guards.append({
-                                "kind": "business_logic",
-                                "pattern": gm.group(0),
-                                "file": pnode.file,
-                                "line": pnode.start_line + sn["text"].count("\n", 0, gm.start()),
-                                "source_sha256": sn["sha256"],
-                            })
-                            if len(guards) >= 6:
-                                break
-                edges_out: list[dict[str, Any]] = []
-                for left, right in zip(fwd_path, fwd_path[1:]):
-                    attrs = self.graph.graph.get_edge_data(left, right) or {}
-                    edges_out.append({
-                        "caller": left,
-                        "callee": right,
-                        "line": int(attrs.get("line", 0) or 0),
-                        "resolved": bool(attrs.get("resolved", False)),
-                    })
-                seed_str = f"bl|{entry_sym.id}|{resolved_entry_line}|{co_sym.id}|{crit_line}|{'->'.join(fwd_path)}"
-                pid = "logic-" + hashlib.sha256(seed_str.encode("utf-8")).hexdigest()[:16]
-                packets.append(BusinessLogicPacket(
-                    packet_id=pid,
-                    entry_kind=ekind,
-                    entry_label=f"{entry_sym.qualname} ({entry_sym.file}:{resolved_entry_line})",
-                    entry_node=entry_sym.id,
-                    entry_file=entry_sym.file,
-                    entry_line=resolved_entry_line,
-                    sink_kind="business_logic",
-                    sink_symbol=co_sym.qualname,
-                    sink_file=co_sym.file,
-                    sink_line=crit_line,
-                    call_path=tuple(fwd_path),
-                    hop_count=max(0, len(fwd_path) - 1),
-                    cwe_guess=cwe_guess,
-                    taint_proven=taint_proven,
-                    tainted_vars=tainted_vars,
-                    matched_literals=tuple(matched_lits),
-                    guards=tuple(guards),
-                    unguarded=not guards,
-                    score=round(final_score, 4),
-                    snippets=tuple(snippets),
-                    edges=tuple(edges_out),
-                ))
+                if ext_routes:
+                    best_r = max(
+                        ext_routes,
+                        key=lambda r: sum(
+                            w for low, w, _k in lit_weights[:12]
+                            if low in f"{r.path} {r.handler}".lower()
+                        ),
+                    )
+                    rpk = (best_r.file, co_sym.file)
+                    if route_promo_counts.get(rpk, 0) < 2:
+                        if _emit_packet(
+                            entry_sym=entry_sym,
+                            resolved_entry_line=int(best_r.line or 1),
+                            co_sym=co_sym,
+                            crit_line=crit_line,
+                            fwd_path=fwd_path,
+                            ekind="route",
+                            raw_score=raw_score + 2.5,
+                            matched_lits=matched_lits,
+                            entry_file_override=best_r.file,
+                            entry_node_override=f"{best_r.file}:{best_r.method} {best_r.path}@{best_r.line}",
+                            entry_label_override=f"{best_r.method} {best_r.path} ({best_r.file}:{best_r.line})",
+                        ):
+                            route_promo_counts[rpk] = route_promo_counts.get(rpk, 0) + 1
                 emitted_for_co += 1
                 if emitted_for_co >= emit_limit:
+                    break
+
+            # Also bridge route-only files (e.g. Express `account.route.ts` with 0 inline
+            # functions) that import `co_sym.file` in 1-2 hops.
+            for imp_file, imp_hops in imp_candidates[:10]:
+                if callables_by_file.get(imp_file) or not routes_by_file.get(imp_file):
+                    continue
+                rpk = (imp_file, co_sym.file)
+                if route_promo_counts.get(rpk, 0) >= 2:
+                    continue
+                best_r = _best_route_in_file(imp_file, co_sym)
+                if best_r is None:
+                    continue
+                rtxt = f"{best_r.path} {best_r.handler}".lower()
+                if (
+                    file_query_score.get(imp_file, 0.0) <= 0
+                    and co_sym.name.lower() not in rtxt
+                    and not any(low in rtxt for low, _w, _k in lit_weights[:10])
+                ):
+                    continue
+                if _emit_packet(
+                    entry_sym=co_sym,
+                    resolved_entry_line=int(best_r.line or 1),
+                    co_sym=co_sym,
+                    crit_line=crit_line,
+                    fwd_path=[co_sym.id],
+                    ekind="route",
+                    raw_score=co_score + 8.5 - 0.5 * imp_hops,
+                    matched_lits=matched_lits,
+                    entry_file_override=best_r.file,
+                    entry_node_override=f"{best_r.file}:{best_r.method} {best_r.path}@{best_r.line}",
+                    entry_label_override=f"{best_r.method} {best_r.path} ({best_r.file}:{best_r.line})",
+                ):
+                    route_promo_counts[rpk] = route_promo_counts.get(rpk, 0) + 1
+
+        # Stage 3b: Forward-from-Top-Entrypoint slicing (1..2 hop forward calls).
+        # Backward-only slicing misses cases where the entry/handler file ranks high
+        # on the advisory query while its direct cross-file security/policy callee
+        # (e.g. `webhook-handler.ts -> security.ts`, `message-handler.ts ->
+        # node-connect-reconcile.ts`, `utils.ts -> httpSecurity.ts`) was cut off
+        # from `top_co` by higher-frequency sibling files elsewhere in the monorepo.
+        ep_pool_scored: list[tuple[float, SymbolNode]] = []
+        for sym in all_callables:
+            if sym.file not in active_files:
+                continue
+            if not (
+                sym.id in route_handler_ids
+                or sym.id in public_api_ids
+                or sym.exported
+                or sym.kind == "route"
+                or _ENTRY_NAME_RE.match(sym.name)
+                or _HANDLER_FILE_RE.search(sym.file)
+            ):
+                continue
+            eb, _ek = _entry_rank_bonus(sym, 0)
+            ep_sc = sym_base_scores.get(sym.id, 0.0) + eb + min(10.0, file_query_score.get(sym.file, 0.0) * 0.25)
+            if ep_sc > 0:
+                ep_pool_scored.append((ep_sc, sym))
+        ep_pool_scored.sort(key=lambda item: (-item[0], item[1].file, item[1].start_line, item[1].id))
+        top_ep_syms: list[tuple[float, SymbolNode]] = []
+        ep_per_file: dict[str, int] = {}
+        for ep_sc, esym in ep_pool_scored:
+            if ep_per_file.get(esym.file, 0) >= 2:
+                continue
+            ep_per_file[esym.file] = ep_per_file.get(esym.file, 0) + 1
+            top_ep_syms.append((ep_sc, esym))
+            if len(top_ep_syms) >= 24:
+                break
+
+        for ep_sc, ep_sym in top_ep_syms:
+            fq: deque[tuple[str, list[str]]] = deque([(ep_sym.id, [ep_sym.id])])
+            fseen: set[str] = {ep_sym.id}
+            fwd_cands: list[tuple[float, SymbolNode, int, list[str], list[str]]] = []
+            while fq:
+                cur_id, fpath = fq.popleft()
+                hops = len(fpath) - 1
+                if hops >= 2:
+                    continue
+                for callee_id, _cln in fwd_edges.get(cur_id, ())[:24]:
+                    if callee_id in fseen:
+                        continue
+                    fseen.add(callee_id)
+                    callee_sym = self.graph.get_symbol(callee_id)
+                    if callee_sym is None or callee_sym.kind not in {"function", "method", "route"} or callee_sym.language == "external":
+                        continue
+                    next_path = [*fpath, callee_id]
+                    if callee_sym.file != ep_sym.file:
+                        _ct, clines, _csha = self._load_file(callee_sym.file)
+                        if clines:
+                            cs = max(1, int(callee_sym.start_line or 1))
+                            ce = min(len(clines), max(cs, int(callee_sym.end_line or cs)))
+                            cbody = "\n".join(clines[cs - 1 : ce])
+                            sec_hits = len(_STRICT_SECURITY_OP_RE.findall(cbody[:16000]))
+                            cbase = sym_base_scores.get(callee_sym.id, 0.0)
+                            if cbase > 0 or sec_hits >= 2 or _HANDLER_FILE_RE.search(callee_sym.file):
+                                cached_pt = sym_best_crit.get(callee_sym.id)
+                                if cached_pt is not None:
+                                    c_pts = [cached_pt]
+                                else:
+                                    c_pts = self._pinpoint_critical_lines(callee_sym, clines, lit_weights, max_points=2)
+                                for idx_c, (cln_pt, lsc_pt, llits_pt) in enumerate(c_pts[:2]):
+                                    m_lits = list(dict.fromkeys([
+                                        *llits_pt,
+                                        *sym_matched_lits.get(callee_sym.id, ()),
+                                        *sym_matched_lits.get(ep_sym.id, ()),
+                                    ]))[:8]
+                                    sc_fwd = (
+                                        max(ep_sc * 0.85, cbase + 0.35 * ep_sc)
+                                        + min(5.0, sec_hits * 0.5)
+                                        + min(14.0, max(0.0, lsc_pt) * 0.55)
+                                        + (3.5 if hops == 0 else 1.5)
+                                        - idx_c * 0.4
+                                    )
+                                    fwd_cands.append((sc_fwd, callee_sym, cln_pt, next_path, m_lits))
+                    if hops + 1 < 2 and len(fseen) < 36:
+                        fq.append((callee_id, next_path))
+            fwd_cands.sort(key=lambda item: (-item[0], len(item[3]), item[1].file, item[2]))
+            emitted_fwd = 0
+            seen_fwd_files: set[str] = set()
+            for sc_fwd, callee_sym, cln_pt, next_path, m_lits in fwd_cands:
+                if callee_sym.file in seen_fwd_files:
+                    continue
+                resolved_ep_ln = int(ep_sym.start_line or 1)
+                ep_span = max(0, int(ep_sym.end_line or resolved_ep_ln) - resolved_ep_ln)
+                if len(next_path) >= 2 and ep_span >= 120:
+                    fe = self.graph.graph.get_edge_data(next_path[0], next_path[1]) or {}
+                    eln = int(fe.get("line", 0) or 0)
+                    if resolved_ep_ln + 30 <= eln <= int(ep_sym.end_line or eln):
+                        resolved_ep_ln = eln
+                if _emit_packet(
+                    entry_sym=ep_sym,
+                    resolved_entry_line=resolved_ep_ln,
+                    co_sym=callee_sym,
+                    crit_line=cln_pt,
+                    fwd_path=next_path,
+                    ekind="route" if (ep_sym.id in route_handler_ids or ep_sym.kind == "route") else "forward_entry",
+                    raw_score=sc_fwd,
+                    matched_lits=m_lits,
+                ):
+                    seen_fwd_files.add(callee_sym.file)
+                    emitted_fwd += 1
+                    if emitted_fwd >= 2:
+                        break
+
+        # Stage 3c: Bidirectional Meet-in-the-Middle & CHA Polymorphic Bridge.
+        # Among the highest-scoring active files, bridge unpaired (ep_file, co_file)
+        # tuples that are connected by:
+        #   (1) a 1..4 hop interprocedural call path in `fwd_edges`,
+        #   (2) a 1..3 hop module/workspace/Go-package import path in `fwd_file_imports`, or
+        #   (3) same-subsystem CHA polymorphic method dispatch (`ep_file` calls
+        #       `.methodName(` where `co_file` defines `methodName`).
+        file_best_pkt_score: dict[str, float] = {}
+        file_best_ep_sym: dict[str, tuple[float, SymbolNode]] = {}
+        file_best_co_sym: dict[str, tuple[float, SymbolNode, int, list[str]]] = {}
+        existing_file_pairs: set[tuple[str, str]] = set()
+        for pkt in packets:
+            existing_file_pairs.add((pkt.entry_file, pkt.sink_file))
+            if pkt.score > file_best_pkt_score.get(pkt.entry_file, -1.0):
+                file_best_pkt_score[pkt.entry_file] = pkt.score
+            if pkt.score > file_best_pkt_score.get(pkt.sink_file, -1.0):
+                file_best_pkt_score[pkt.sink_file] = pkt.score
+            enode = self.graph.get_symbol(pkt.entry_node)
+            if enode is not None and pkt.score > file_best_ep_sym.get(enode.file, (-1.0, enode))[0]:
+                file_best_ep_sym[enode.file] = (pkt.score, enode)
+        for comb_sc, csym, cln, mlits in top_co:
+            if comb_sc > file_best_co_sym.get(csym.file, (-1.0, csym, cln, mlits))[0]:
+                file_best_co_sym[csym.file] = (comb_sc, csym, cln, mlits)
+        for ep_sc, esym in ep_pool_scored[:60]:
+            if ep_sc > file_best_ep_sym.get(esym.file, (-1.0, esym))[0]:
+                file_best_ep_sym[esym.file] = (ep_sc, esym)
+
+        # Include route-only active files (e.g. Express `account.route.ts`) in the candidate pool.
+        active_file_rank: list[tuple[float, str]] = []
+        cand_file_set = set(file_best_pkt_score) | set(file_best_co_sym) | {
+            rf for rf in routes_by_file if file_query_score.get(rf, 0.0) > 0
+        }
+        for rel_f in cand_file_set:
+            fsc = max(file_best_pkt_score.get(rel_f, 0.0), file_query_score.get(rel_f, 0.0) * 1.35)
+            if fsc > 0:
+                active_file_rank.append((fsc, rel_f))
+        active_file_rank.sort(key=lambda item: (-item[0], item[1]))
+        top_bridge_files = [rf for _sc, rf in active_file_rank[:20]]
+
+        def _bfs_file_imp(src_f: str, dst_f: str, max_h: int = 3) -> int:
+            q_f: deque[tuple[str, int]] = deque([(src_f, 0)])
+            seen_f: set[str] = {src_f}
+            while q_f:
+                cf, ch = q_f.popleft()
+                if ch >= max_h:
+                    continue
+                for nf in fwd_file_imports.get(cf, ())[:24]:
+                    if nf == dst_f:
+                        return ch + 1
+                    if nf not in seen_f and len(seen_f) < 96:
+                        seen_f.add(nf)
+                        q_f.append((nf, ch + 1))
+            return -1
+
+        def _bfs_sym_fwd(ep_ids: Sequence[str], co_id_set: set[str], max_h: int = 4) -> list[str] | None:
+            q_s: deque[tuple[str, list[str]]] = deque([(eid, [eid]) for eid in ep_ids[:24]])
+            seen_s: set[str] = set(ep_ids[:24])
+            while q_s:
+                cid, cpath = q_s.popleft()
+                if len(cpath) - 1 >= max_h:
+                    continue
+                for nid, _ln in fwd_edges.get(cid, ()):
+                    if nid in co_id_set:
+                        return [*cpath, nid]
+                    if nid not in seen_s and len(seen_s) < 360:
+                        seen_s.add(nid)
+                        q_s.append((nid, [*cpath, nid]))
+            return None
+
+        bridge_emitted = 0
+        mitm_import_emitted = 0
+        bridge_cands: list[tuple[int, float, str, str, SymbolNode | None, int, SymbolNode, int, list[str], str, Any | None]] = []
+        for ep_f in top_bridge_files[:20]:
+            ep_has_routes_only = (not callables_by_file.get(ep_f)) and bool(routes_by_file.get(ep_f))
+            ep_entry = file_best_ep_sym.get(ep_f)
+            if ep_entry is None and not ep_has_routes_only:
+                continue
+            ep_ids_in_f = [
+                s.id for s in sorted(
+                    callables_by_file.get(ep_f, ()),
+                    key=lambda sym: (-sym_base_scores.get(sym.id, 0.0), sym.start_line),
+                )[:24]
+            ]
+            ep_text_f, ep_lines_f, _ = self._load_file(ep_f)
+            ep_called_methods: set[str] = set()
+            if ep_text_f and _HANDLER_FILE_RE.search(ep_f):
+                ep_called_methods = {
+                    m.group(1) for m in _METHOD_CALL_RE.finditer(ep_text_f[:40000])
+                    if m.group(1) not in _COMMON_STDLIB_METHODS
+                }
+            for co_f in top_bridge_files[:20]:
+                if ep_f == co_f or (ep_f, co_f) in existing_file_pairs:
+                    continue
+                co_entry = file_best_co_sym.get(co_f)
+                if co_entry is None:
+                    continue
+                co_comb_sc, co_sym_b, co_ln_b, _co_lits_b = co_entry
+                co_syms_f = callables_by_file.get(co_f, ())
+                co_id_set = {s.id for s in co_syms_f}
+
+                sym_path = _bfs_sym_fwd(ep_ids_in_f, co_id_set, max_h=4) if ep_ids_in_f and co_id_set else None
+                if sym_path is not None:
+                    ep_node = self.graph.get_symbol(sym_path[0])
+                    co_node = self.graph.get_symbol(sym_path[-1]) or co_sym_b
+                    if ep_node is not None:
+                        c_pt = sym_best_crit.get(co_node.id)
+                        use_cln = c_pt[0] if c_pt is not None else co_ln_b
+                        sc_b = (
+                            0.50 * file_best_pkt_score.get(ep_f, file_query_score.get(ep_f, 0.0))
+                            + 0.50 * max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc)
+                            + 12.0 - 0.6 * (len(sym_path) - 1)
+                        )
+                        bridge_cands.append((0, sc_b, ep_f, co_f, ep_node, int(ep_node.start_line or 1), co_node, use_cln, sym_path, "mitm_call", None))
+                        continue
+
+                # Bridge 2: Same-subsystem CHA polymorphic method dispatch (`ep_f` invokes
+                # `.methodName(` matching a method/function defined on `co_f`). Evaluated
+                # BEFORE generic import bridges so OOP interface dispatch is never starved.
+                if (
+                    ep_called_methods
+                    and ep_entry is not None
+                    and _same_subsystem_prefix(ep_f, co_f)
+                ):
+                    matched_co: SymbolNode | None = None
+                    if co_sym_b.name in ep_called_methods:
+                        matched_co = co_sym_b
+                    else:
+                        for cs_cand in sorted(
+                            co_syms_f,
+                            key=lambda s: (-sym_base_scores.get(s.id, 0.0), s.start_line),
+                        ):
+                            if cs_cand.name in ep_called_methods:
+                                matched_co = cs_cand
+                                break
+                    if matched_co is not None:
+                        caller_ep = ep_entry[1]
+                        call_re_m = re.compile(rf"\.{re.escape(matched_co.name)}\s*\(")
+                        for es_cand in callables_by_file.get(ep_f, ()):
+                            es0 = max(1, int(es_cand.start_line or 1))
+                            ee0 = min(len(ep_lines_f), max(es0, int(es_cand.end_line or es0)))
+                            if call_re_m.search("\n".join(ep_lines_f[es0 - 1 : ee0])):
+                                caller_ep = es_cand
+                                break
+                        c_pt = sym_best_crit.get(matched_co.id)
+                        use_cln = c_pt[0] if c_pt is not None else co_ln_b
+                        sc_b = (
+                            0.50 * file_best_pkt_score.get(ep_f, file_query_score.get(ep_f, 0.0))
+                            + 0.50 * max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc)
+                            + 11.0
+                        )
+                        bridge_cands.append((0, sc_b, ep_f, co_f, caller_ep, int(caller_ep.start_line or 1), matched_co, use_cln, [caller_ep.id, matched_co.id], "cha_dispatch", None))
+                        continue
+
+                imp_h = _bfs_file_imp(ep_f, co_f, max_h=3)
+                if imp_h > 0:
+                    if ep_has_routes_only:
+                        br = _best_route_in_file(ep_f, co_sym_b)
+                        if br is not None:
+                            sc_b = max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc) + 5.0 - 0.5 * imp_h
+                            bridge_cands.append((0, sc_b, ep_f, co_f, None, int(br.line or 1), co_sym_b, co_ln_b, [co_sym_b.id], "route", br))
+                            continue
+                    elif ep_entry is not None and imp_h <= 2:
+                        ep_node = ep_entry[1]
+                        sc_b = (
+                            0.46 * file_best_pkt_score.get(ep_f, file_query_score.get(ep_f, 0.0))
+                            + 0.50 * max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc)
+                            + 2.0 - 0.7 * imp_h
+                        )
+                        bridge_cands.append((1, sc_b, ep_f, co_f, ep_node, int(ep_node.start_line or 1), co_sym_b, co_ln_b, [ep_node.id, co_sym_b.id], "mitm_import", None))
+                        continue
+
+        bridge_cands.sort(key=lambda item: (item[0], -item[1], item[2], item[3]))
+        for _pri, sc_b, ep_f, co_f, ep_node, ep_ln, co_node, co_ln, bpath, bkind, br_spec in bridge_cands:
+            if (ep_f, co_f) in existing_file_pairs:
+                continue
+            if bkind == "mitm_import" and mitm_import_emitted >= 3:
+                continue
+            b_lits = list(dict.fromkeys([
+                *sym_matched_lits.get(co_node.id, ()),
+                *(sym_matched_lits.get(ep_node.id, ()) if ep_node is not None else ()),
+            ]))[:8]
+            if br_spec is not None:
+                ok = _emit_packet(
+                    entry_sym=co_node,
+                    resolved_entry_line=ep_ln,
+                    co_sym=co_node,
+                    crit_line=co_ln,
+                    fwd_path=bpath,
+                    ekind="route",
+                    raw_score=sc_b,
+                    matched_lits=b_lits,
+                    entry_file_override=br_spec.file,
+                    entry_node_override=f"{br_spec.file}:{br_spec.method} {br_spec.path}@{br_spec.line}",
+                    entry_label_override=f"{br_spec.method} {br_spec.path} ({br_spec.file}:{br_spec.line})",
+                )
+            elif ep_node is not None:
+                ok = _emit_packet(
+                    entry_sym=ep_node,
+                    resolved_entry_line=ep_ln,
+                    co_sym=co_node,
+                    crit_line=co_ln,
+                    fwd_path=bpath,
+                    ekind=bkind,
+                    raw_score=sc_b,
+                    matched_lits=b_lits,
+                )
+            else:
+                ok = False
+            if ok:
+                existing_file_pairs.add((ep_f, co_f))
+                if bkind == "mitm_import":
+                    mitm_import_emitted += 1
+                bridge_emitted += 1
+                if bridge_emitted >= 6:
                     break
 
         packets.sort(
@@ -1247,25 +1735,31 @@ class BusinessLogicSliceAnalyzer:
                 p.sink_line,
             )
         )
-        # Keep strict subsystem diversity (<=3 per (entry_file, sink_file) pair,
-        # <=4 per sink_file) inside the Top-N budget so no single subsystem crowds
-        # out cross-subsystem recall while multi-decision monolithic handlers keep
-        # their top 3 distinct critical lines without premature overflow truncation.
+        # Keep strict subsystem diversity (<=4 per same-file pair so multi-function
+        # monolithic handlers keep sibling functions intact, <=3 per cross-file pair,
+        # and <=7 per sink_file with at most 4 self-loops so cross-file pairs always
+        # retain dedicated slots).
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
+        same_file_sink_counts: dict[str, int] = {}
         pair_counts: dict[tuple[str, str], int] = {}
         sym_pair_counts: dict[tuple[str, str], int] = {}
         overflow: list[BusinessLogicPacket] = []
         for pkt in packets:
             pk = (pkt.entry_file, pkt.sink_file)
+            is_same_file = pkt.entry_file == pkt.sink_file
             spk = (pkt.entry_node, pkt.sink_symbol)
-            spk_cap = 3 if (pkt.hop_count == 0 and pkt.entry_file == pkt.sink_file) else 2
+            spk_cap = 3 if (pkt.hop_count == 0 and is_same_file) else 2
+            pair_cap = 4 if is_same_file else 3
             if (
-                sink_file_counts.get(pkt.sink_file, 0) < 6
-                and pair_counts.get(pk, 0) < 4
+                sink_file_counts.get(pkt.sink_file, 0) < 8
+                and (not is_same_file or same_file_sink_counts.get(pkt.sink_file, 0) < 4)
+                and pair_counts.get(pk, 0) < pair_cap
                 and sym_pair_counts.get(spk, 0) < spk_cap
             ):
                 sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
+                if is_same_file:
+                    same_file_sink_counts[pkt.sink_file] = same_file_sink_counts.get(pkt.sink_file, 0) + 1
                 pair_counts[pk] = pair_counts.get(pk, 0) + 1
                 sym_pair_counts[spk] = sym_pair_counts.get(spk, 0) + 1
                 diverse.append(pkt)

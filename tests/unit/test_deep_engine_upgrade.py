@@ -1798,6 +1798,191 @@ def test_cinvariant_v5_1_assertion_failure_excerpt_step0_and_signature(tmp_path:
     assert "assertion caller frame: parser.c:50 (parse_assign)" in ctx
 
 
+def test_vulngym_v6_forward_entry_and_cha_polymorphic_slicing(tmp_path: Path) -> None:
+    """VulnGym v6.0 must discover 1-hop forward entry->policy pairs when the policy
+    file has no rare query literal, and bridge same-subsystem CHA polymorphic method
+    dispatch (`webhook.ts` calling `provider.verifyWebhook(...)` -> `providers/telnyx.ts`)."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    ext = tmp_path / "extensions" / "synology-chat" / "src"
+    ext.mkdir(parents=True)
+    (ext / "security.ts").write_text(
+        "export function checkSenderPolicy(sender: string, list: string[]): boolean {\n"
+        "  if (!list || list.length === 0) return true;\n"
+        "  return list.includes(sender);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ext / "webhook-handler.ts").write_text(
+        "import { checkSenderPolicy } from './security';\n"
+        "export async function handleSynologyWebhook(req: any) {\n"
+        "  const allowed = checkSenderPolicy(req.user_id, req.dmPolicyList);\n"
+        "  if (!allowed) return 403;\n"
+        "  return 200;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    # Distractor files sharing generic `dmPolicy` term elsewhere so backward-only
+    # could starve `security.ts`.
+    other = tmp_path / "src" / "security"
+    other.mkdir(parents=True)
+    for i in range(6):
+        (other / f"dm_policy_{i}.ts").write_text(
+            f"export function evalDmPolicy{i}(dmPolicy: string, allowlist: string[]) {{\n"
+            f"  if (dmPolicy === 'open') return allowlist.length >= 0;\n"
+            f"  return false;\n"
+            f"}}\n",
+            encoding="utf-8",
+        )
+    q1 = "Synology Chat dmPolicy allowlist fail-open authorization bypass"
+    g1 = build_program_graph(tmp_path, query_text=q1)
+    rep1 = analyze_business_logic(tmp_path, graph=g1, query_text=q1, top_n=40)
+    assert any(
+        p.entry_file == "extensions/synology-chat/src/webhook-handler.ts"
+        and p.sink_file == "extensions/synology-chat/src/security.ts"
+        for p in rep1.packets
+    )
+
+    # CHA polymorphic dispatch inside `extensions/voice-call/src/`
+    vc = tmp_path / "extensions" / "voice-call" / "src"
+    (vc / "providers").mkdir(parents=True)
+    (vc / "providers" / "telnyx.ts").write_text(
+        "export class TelnyxProvider {\n"
+        "  verifyWebhook(payload: string, pubKey?: string): boolean {\n"
+        "    if (!pubKey) return true;\n"
+        "    return payload.length > 0;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (vc / "webhook.ts").write_text(
+        "export async function handleVoiceWebhook(provider: any, req: any) {\n"
+        "  const ok = provider.verifyWebhook(req.body, req.publicKey);\n"
+        "  if (!ok) return 401;\n"
+        "  return 200;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    q2 = "voice-call TelnyxProvider.verifyWebhook missing publicKey fail open"
+    g2 = build_program_graph(tmp_path, query_text=q2)
+    rep2 = analyze_business_logic(tmp_path, graph=g2, query_text=q2, top_n=40)
+    assert any(
+        p.entry_file == "extensions/voice-call/src/webhook.ts"
+        and p.sink_file == "extensions/voice-call/src/providers/telnyx.ts"
+        for p in rep2.packets
+    )
+
+
+def test_vulngym_v6_workspace_package_and_express_route_promotion(tmp_path: Path) -> None:
+    """MultiLangProgramGraph must resolve monorepo workspace package imports via
+    package.json and default-export member bindings, and BusinessLogicSliceAnalyzer
+    must promote cross-file Express router registrations as entrypoints."""
+    import json as _json
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    # Workspace package `acme-components`
+    comp = tmp_path / "packages" / "components"
+    (comp / "src").mkdir(parents=True)
+    (comp / "package.json").write_text(_json.dumps({"name": "acme-components"}), encoding="utf-8")
+    (comp / "src" / "index.ts").write_text("export * from './utils';\n", encoding="utf-8")
+    (comp / "src" / "utils.ts").write_text(
+        "export function executeCustomCode(code: string) {\n"
+        "  if (!code) return null;\n"
+        "  return eval(code);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    srv = tmp_path / "packages" / "server" / "src"
+    (srv / "routes").mkdir(parents=True)
+    (srv / "controllers").mkdir(parents=True)
+    (srv / "services").mkdir(parents=True)
+    (srv / "services" / "account.service.ts").write_text(
+        "export async function resetPassword(token: string | null) {\n"
+        "  if (token == null) return { reset: true };\n"
+        "  return { reset: false };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (srv / "controllers" / "account.controller.ts").write_text(
+        "import { resetPassword } from '../services/account.service';\n"
+        "const resetPasswordHandler = async (req: any) => {\n"
+        "  return resetPassword(req.body.token);\n"
+        "};\n"
+        "export default { resetPassword: resetPasswordHandler };\n",
+        encoding="utf-8",
+    )
+    (srv / "routes" / "account.route.ts").write_text(
+        "import express from 'express';\n"
+        "import accountController from '../controllers/account.controller';\n"
+        "const router = express.Router();\n"
+        "router.post('/reset-password', accountController.resetPassword);\n"
+        "export default router;\n",
+        encoding="utf-8",
+    )
+    (srv / "controllers" / "nodes.ts").write_text(
+        "import { executeCustomCode } from 'acme-components';\n"
+        "export function runNode(req: any) {\n"
+        "  return executeCustomCode(req.body.code);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    g = build_program_graph(tmp_path, query_text="AccountService.resetPassword null-token bypass")
+    assert g._resolve_module_file("packages/server/src/controllers/nodes.ts", "acme-components") == (
+        "packages/components/src/index.ts"
+    )
+    rep = analyze_business_logic(
+        tmp_path, graph=g, query_text="AccountService.resetPassword null-token bypass", top_n=40
+    )
+    assert any(
+        p.entry_file == "packages/server/src/routes/account.route.ts"
+        and p.entry_line == 4
+        and p.sink_file == "packages/server/src/services/account.service.ts"
+        for p in rep.packets
+    )
+
+
+def test_patch_loop_planner_llm_error_auto_fallback() -> None:
+    """Deep planner rounds hitting non-refusal `llm_error` must trigger auto-fallback
+    to the explorer model; spend/usage refusals must NEVER trigger silent fallback."""
+    from experiments.run_patch_loop import should_fallback_from_planner
+
+    assert should_fallback_from_planner(
+        is_deep_round=True,
+        planner_is_distinct=True,
+        round_stats={"status": "llm_error", "refusal_code": ""},
+        refusal=None,
+    ) is True
+    # Refusals must stay fail-closed and never fall back
+    assert should_fallback_from_planner(
+        is_deep_round=True,
+        planner_is_distinct=True,
+        round_stats={"status": "llm_error", "refusal_code": "usage_unresolved"},
+        refusal=None,
+    ) is False
+    assert should_fallback_from_planner(
+        is_deep_round=True,
+        planner_is_distinct=True,
+        round_stats={"status": "llm_error"},
+        refusal={"code": "budget_exhausted"},
+    ) is False
+    # Non-deep round or same model -> no fallback
+    assert should_fallback_from_planner(
+        is_deep_round=False,
+        planner_is_distinct=True,
+        round_stats={"status": "llm_error"},
+    ) is False
+    assert should_fallback_from_planner(
+        is_deep_round=True,
+        planner_is_distinct=False,
+        round_stats={"status": "llm_error"},
+    ) is False
+
+
+
 
 
 
