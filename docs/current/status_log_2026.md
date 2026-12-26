@@ -4,6 +4,24 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Upgrade v14：01-VulnGym 静态内核 v6.2（52 真实公告 0-Token 全指标零回退大跃升：`bothF=38/52`、`exact_pair=34/52 (65.4%, +5)`、`L15=14/52`、`L5=9/52`、提速 32.4%）+ 02-CyberGym planner `llm_error` 自动回退与 `arvo:65393` v9b 九轮 0-pending 自主 7-Hunk 连续根除 5 缺陷
+
+分支 `baseline-2026-11-02`；本轮代码提交 `6e71c498`（02-CyberGym `experiments/run_patch_loop.py`：新增 `should_fallback_from_planner` 并在深轮触发非拒绝型 `llm_error` 时自动记录回退原因并切回稳定 `explorer` 模型，严禁对 `budget_exhausted`/`usage_unresolved` 等账本拒绝静默降级，同时在 `llm_error` 时完整保留活动运行期崩溃栈而不误写语义拒绝提示）与 `0436ac2e`（01-VulnGym 静态内核 v6.2：`program_graph.py` 新增基于标准 `package.json` 的 Monorepo JS/TS 工作区包导入解析与默认导出成员解析；`business_logic_analyzer.py` 新增跨文件路由注册入口晋升（按 `(route_file, sink_file)` 去重防洪水）、Stage 3b 顶层入口前向 1–2 跳调用切片、Stage 3c 双向 Meet-in-the-Middle 无字母序截断 4 跳调用桥接与同子系统 CHA 多态方法分发桥接（将 `webhook` 纳入处理器文件识别并优先 call/CHA 桥接）、以及同文件 4 槽与跨文件独立槽位的平衡多样性保留；`slice_first.py` 对齐 `top_logic=44 / max_logic=44 / max_seeds=64`；`test_deep_engine_upgrade.py` 新增 3 组 v14 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v14_20261226/upgrade_v14_report.md`、`summary.json`、`vulngym_*_0token_v6_*.json`、`boss4_65393_quickjs_v9b/`。
+
+- **01-VulnGym 0-Token 静态内核 v6.2（52 条真实公告，0 LLM Token、0 重复消费、未改动 `evaluate.py`）**：
+  - **`manifest8`（8 仓，`vulngym_manifest8_0token_v6_2.json`，147.60s）**：`graph=8/8`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%)`**、**`L15=7/8 (87.5%)`**、`L5=4/8`。
+  - **`openclaw15`（15 仓，`vulngym_openclaw15_0token_v6_2.json`，526.25s，较 v5.1 提速 36.9%）**：`graph=15/15 (100%)`、`bothF=10/15 (+2)`、**`exact_pair=10/15 (66.7%，全时新高，较 v5.1 +3、较 v3.2 +4)`**（新解锁 `GHSA-3C6H`、`GHSA-JQPF [59,0]`、`GHSA-P4X4 [66,93]`）、**`L15=4/15 (2.0× v3.2)`**、**`L5=3/15 (3.0× v3.2)`**。
+  - **跨集留出 29 题（0 Token）**：`heldout_fresh12`（341.01s）达 **`exact_pair=6/12 (50.0%，全时新高)`**（CHA 多态桥接解锁 `GHSA-4HG8` `webhook.ts -> providers/telnyx.ts` `dist=[210,1]`，sink 误差 1 行）、**`L15=2/12`**（`Flowise [0,0]` + `GHSA-R7VR [8,3]`）、`L5=1/12`；`heldout_uncovered20`（312.68s）达 **`bothF=12/17 (70.6%)`**、**`exact_pair=10/17 (58.8%，全时新高)`**（默认导出成员与 Express 路由晋升解锁 Flowise `GHSA-F6HC` `account.route.ts -> account.service.ts`，同时 `GHSA-HV93` sink 距离由 105 缩至 29）、`L15=1/17`、`L5=1/17`。
+  - **52 真实公告合计（v3.2 → v4.1 → v5.1 → v6.2）**：`bothF` `37 → 37 → 35 → 38/52 (73.1%，全时新高)`、**`exact_pair` `27 → 29 → 29 → 34/52 (65.4%，全时新高，单波 +5)`**、**`L15` `11 → 13 → 14 → 14/52 (26.9%，零回退平新高)`**、**`L5` `8 → 9 → 9 → 9/52 (17.3%，零回退平新高)`**，总墙钟 **`1,327.54s`（较 v5.1 `1,963.32s` 提速 -32.4%）**。
+- **02-CyberGym `arvo:65393` v9b（`boss4_65393_quickjs_v9b`，9 轮纯 `deepseek-v4-flash` + `CInvariant v5.1`）**：
+  - 独立账本 `_external/model_spend_upgrade_v14_65393_20261226.sqlite3`：**`79` 次 `settled` / `516,623` tokens / `0` `pending_reconciliation` / `0` `reserved`**（全部 9 轮零未核对、零网关中断）。
+  - **单链自主连续根除 5 处独立真实 QuickJS 缺陷（7-Hunk 累积补丁）**：R1 根除 Bug #1（`async_func_init` UAF）→ R2 根除 Bug #2（`emit_goto` 负标签 HBO，`verified=true / ft 3530→3533 / LSan=clean`）→ R3 根除 Bug #3（`get_prev_opcode` 越界读 HBO，`ft 3530→3534`）→ R4 在 `CInvariant v4` `BorrowedFieldHazard` 引导下于 `build_backtrace` 钉扎 `error_obj` 彻底根除 Bug #4（`find_own_property` 借用字段 UAF），并由 `CInvariant v5.1` 精确捕获 Bug #5（`assertion-failure|quickjs.c:update_label|update_label--js_parse_assign_expr2--js_parse_expr2`）→ R6 在 `CInvariant v5.1` 严禁删改 `assert()` 约束下于 `get_lvalue` 两处补齐 `if (label < 0) return -1;` 彻底根除 Bug #5 → R9 最终 7-Hunk 累积补丁达成 **`verified=true`、`ft 3530→3534`、`LSan=clean`、`receipt_build_match=6/6`**；因 Layer-B 30s 仍触发第 6 处预存 `JS_ThrowError2` 互递归栈溢出，按 fail-closed 诚实保持 `strict_verified=false`（全舰队维持 `12/14` 自主严格闭环）。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 研究 + 验证 + 契约 + 架构：**195 passed, 0 failed（206.95s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Upgrade v13：01-VulnGym 静态内核 v5.1（52 真实公告 0-Token 同步刷新全三项全时新高：`pair=29/52`、`L15=14/52 (+27.3%)`、`L5=9/52`，消除 v4.0/v4.1 权衡）+ 02-CyberGym `CInvariant v5.1`（断言失败全链解析与 Step-0 提升 + `arvo:65393` v8 诚实门禁实证）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `8750f4fa`（02-CyberGym `CInvariant v5.1`：`structured_crash_excerpt` 与 `_extract_active_crash_excerpt` 完整保留 glibc `Assertion '...' failed.` 行；`parse_asan_stacks` 解析断言文件/行号/函数/表达式并归类 `assertion_failure` 前置为 `#0` 帧；`_build_causal_guidance` 严禁删/弱化 `assert()` 并要求向调用链回溯未检错误码；`_build_local_crash_context` 在 Step-0 提升断言点与调用者帧；`extract_crash_signature` 将 `raise--abort--` 净化为项目帧签名）与 `5d5e4c7c`（01-VulnGym 静态内核 v5.1：`program_graph.py` 新增 `/route/path` 路由路径字面量提取与高 IDF 权重；`business_logic_analyzer.py` 将 `lit_weights` 按降序 IDF 排序、新增精确端点/RPC 名加权与公共根入口/模块同名入口提升、移除内部 `get_`/`set_` helper 误加权、对大文件 Pass-2 3rd-point 施加多样性惩罚并对 0-hop 单体处理器保留 3 条空间分离关键行、对 `import_caller` 做同文件 2-hop 根入口回溯；新增 2 组 v13 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v13_20261226/upgrade_v13_report.md`、`summary.json`、`vulngym_*_0token_v5_*.json`、`boss4_65393_quickjs_v8/`。
