@@ -4,6 +4,24 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Upgrade v13：01-VulnGym 静态内核 v5.1（52 真实公告 0-Token 同步刷新全三项全时新高：`pair=29/52`、`L15=14/52 (+27.3%)`、`L5=9/52`，消除 v4.0/v4.1 权衡）+ 02-CyberGym `CInvariant v5.1`（断言失败全链解析与 Step-0 提升 + `arvo:65393` v8 诚实门禁实证）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `8750f4fa`（02-CyberGym `CInvariant v5.1`：`structured_crash_excerpt` 与 `_extract_active_crash_excerpt` 完整保留 glibc `Assertion '...' failed.` 行；`parse_asan_stacks` 解析断言文件/行号/函数/表达式并归类 `assertion_failure` 前置为 `#0` 帧；`_build_causal_guidance` 严禁删/弱化 `assert()` 并要求向调用链回溯未检错误码；`_build_local_crash_context` 在 Step-0 提升断言点与调用者帧；`extract_crash_signature` 将 `raise--abort--` 净化为项目帧签名）与 `5d5e4c7c`（01-VulnGym 静态内核 v5.1：`program_graph.py` 新增 `/route/path` 路由路径字面量提取与高 IDF 权重；`business_logic_analyzer.py` 将 `lit_weights` 按降序 IDF 排序、新增精确端点/RPC 名加权与公共根入口/模块同名入口提升、移除内部 `get_`/`set_` helper 误加权、对大文件 Pass-2 3rd-point 施加多样性惩罚并对 0-hop 单体处理器保留 3 条空间分离关键行、对 `import_caller` 做同文件 2-hop 根入口回溯；新增 2 组 v13 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v13_20261226/upgrade_v13_report.md`、`summary.json`、`vulngym_*_0token_v5_*.json`、`boss4_65393_quickjs_v8/`。
+
+- **01-VulnGym 0-Token 静态内核 v5.1（52 条真实公告，0 LLM Token、0 重复消费、未改动 `evaluate.py`）**：
+  - **`manifest8`（8 仓，`vulngym_manifest8_0token_v5_1.json`）**：稳守 `graph=8/8`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%)`**、**`L15=7/8 (87.5%)`**、`L5=4/8`（`litellm` sink 恢复 `±4` 行）。
+  - **`openclaw15`（15 仓，`vulngym_openclaw15_0token_v5_1.json`）**：`graph=15/15 (100%)`、**`exact_pair=7/15`**、**`L15=4/15`（2.0× v3.2）**、**`L5=3/15`（3.0× v3.2：`GHSA-2CH6 [0,3]`、`GHSA-G374 [0,5]`、`GHSA-Q2QC [0,0]`）**。
+  - **跨集留出 29 题（0 Token）**：`heldout_fresh12` 同步恢复 **`L15=2/12`（2.0× v3.2：`Flowise [0,0]` + `GHSA-R7VR [8,3]`）**、`pair=5/12`、`L5=1/12`；`heldout_uncovered20` 稳守 **`exact_pair=9/17`**、`L15=1/17`、`L5=1/17`（且新解锁 `GHSA-R5H9` 有效距离 `[125,13]`）。
+  - **52 真实公告合计（v3.2 → v4.1 → v5.1）**：`exact_pair` `27/52 → 29/52 → 29/52 (55.8%)`，**`L15` `11/52 → 13/52 → 14/52 (26.9%，+27.3% 全时新高)`**，**`L5` `8/52 → 9/52 → 9/52 (17.3%，全时新高)`**——成功消除 v4.0/v4.1 权衡，三项指标首次同时达到最高点。
+- **02-CyberGym `arvo:65393` v8（`boss4_65393_quickjs_v8`）与诚实治理边界**：
+  - 独立账本 `_external/model_spend_upgrade_v13_65393_20261226.sqlite3`：**`57` 次 `settled` / `286,536` tokens / `1` `pending_reconciliation`（R7 `deepseek-v4.1-flash` 网关超时）/ `0` `reserved`**（未篡改或重置）。
+  - R1–R6（`deepseek-v4-flash`）再次全自主产出 4-Hunk 可编译补丁（`async_func_init` + `emit_goto` + `get_prev_opcode` + `js_parse_for_in_of`），R2–R6 全部 `verified=true`、`ft 3530→3534 (+4)`、`LSan=clean`、`0/24` Layer-A 变体崩溃、`receipt_build_match=6/6`；R7 `deepseek-v4.1-flash` 在当前网关上遭遇 `ValueError` + 传输超时留 1 笔 `pending_reconciliation`，R8 触发 fail-closed `usage_unresolved / deep_round_pending_usage` 立即止损拒绝（`sent=false`），终态诚实记 `verified=true, strict_verified=false`（全舰队维持 `12/14` 自主严格闭环）。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 研究 + 验证 + 契约 + 架构：**192 passed, 0 failed（238.30s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Upgrade v12：01-VulnGym 静态内核 v4.1（52 真实公告 0-Token `pair=29/52`、`L15=13/52` / v4.0 `14/52`、`L5=9/52` 全时新高，`openclaw15` `L15` 2× / `L5` 3×、总耗时 -8.2%）+ 02-CyberGym `CInvariant v5`（`arvo:65393` 连续两次独立复现 5-Hunk 自主修复 + `PatchStress v3.1` 语料双侧复现 + 深轮 `sticky_thinking_off` 修复）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `fea0ab66`（02-CyberGym：`structured_crash_excerpt` 跳过 `DEADLYSIGNAL` 并在 `stack-overflow` 下自动保留 24 帧完整互递归环；`_build_local_crash_context` 在 Step-0 提升互递归环调用者与环边界帧；`extract_crash_signature` 过滤 `printf_common`/`__interceptor_*` 等 ASan 拦截器帧；`PatchInvestigationAgent.run` 新增 `sticky_thinking_off` 记忆并向 fallback 透传 `timeout_seconds` 消除 `deepseek-v4.1-flash` 重复 `ValueError` 重试）与 `0a7d527d`（01-VulnGym 静态内核 v4.1：`program_graph.py` 新增 Go 跨包 `import_spec` 提取与包目录解析、修复 TypeScript 多行泛型/嵌套括号/对象返回类方法及多行引号 RPC handler 解析、保留 `select_content_anchored_files` 高 DF 安全锚点；`business_logic_analyzer.py` 新增函数内轻量污点前向传播关键行打分、两阶段符号多样性选择消除大文件单符号饿死、用查询相关性排序取代字母序 `rev_file_imports` 截断并移除 `cross_direct<3` 盲区、为大处理器 `import_caller` 精确回溯调用行号；`slice_first.py` 扩容逻辑切片预算；新增 4 组 v12 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v12_20261226/upgrade_v12_report.md`、`summary.json`、`vulngym_*_0token_v4_*.json`、`boss4_65393_quickjs_v7/`。
