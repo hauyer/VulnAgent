@@ -397,6 +397,8 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
         causal_class = "same_thread_uaf"
     elif "stack-buffer-overflow" in ek_low:
         causal_class = "stack_buffer_overflow"
+    elif "stack-overflow" in ek_low:
+        causal_class = "stack_overflow"
     elif "heap-buffer-overflow" in ek_low or "buffer-overflow" in ek_low:
         causal_class = "heap_buffer_overflow"
     elif ek_low.startswith("ubsan:"):
@@ -1155,6 +1157,46 @@ class PatchInvestigationAgent:
                 + uaf_brief
                 + ast_brief
             )
+        if causal == "stack_overflow":
+            frames = list(summary.get("crash_frames") or [])
+            proj_entries = [
+                (
+                    str(fr.get("function") or ""),
+                    f"{fr.get('function')}@{str(fr.get('file') or '').rsplit('/', 1)[-1]}:{fr.get('line')}",
+                )
+                for fr in frames
+                if str(fr.get("file") or "").startswith("/src/")
+                and "llvm-project" not in str(fr.get("file") or "")
+            ]
+            # Detect minimal repeating mutual-recursion cycle (period 1..12, allowing
+            # up to 3 leading inner frames before the cycle starts).
+            cycle_desc = ""
+            fn_names = [fn for fn, _lbl in proj_entries]
+            if len(fn_names) >= 4:
+                for start_i in range(min(4, len(fn_names) - 3)):
+                    rem = fn_names[start_i:]
+                    for period in range(1, min(12, len(rem) // 2 + 1)):
+                        if rem[:period] == rem[period : 2 * period]:
+                            cycle_labels = [lbl for _fn, lbl in proj_entries[start_i : start_i + period]]
+                            cycle_desc = " -> ".join(cycle_labels) + f" -> {cycle_labels[0]}"
+                            break
+                    if cycle_desc:
+                        break
+            cycle_note = (
+                f"DETECTED INFINITE RECURSION CYCLE: `{cycle_desc}`. "
+                "Find the precondition/guard that allows the error or helper path to "
+                "re-enter the cycle (e.g. calling a helper on NULL/sentinel/OOM fallback "
+                "value that throws the same error again, or missing recursion-depth / "
+                "re-entrancy guard) and break the cycle cleanly at its entry!\n"
+                if cycle_desc
+                else "Inspect the repeating call cycle in the stack and add a clean "
+                "base-case / re-entrancy / sentinel-value guard to break infinite recursion.\n"
+            )
+            return (
+                "SANITIZER CAUSAL INVARIANT (stack_overflow / infinite recursion): "
+                + cycle_note
+                + ast_brief
+            )
         if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
             return (
                 f"SANITIZER CAUSAL INVARIANT ({causal}): inspect BOTH the destination "
@@ -1715,28 +1757,75 @@ def _build_local_crash_context(
         list(summary.get("crash_frames") or summary.get("frames") or [])[:8]
     )
     free_proj = _resolve_project_frames(list(summary.get("freed_by") or [])[:14])
-    # For UAFs, reserve half the frame budget for active crash sites (preferring
-    # top frame + first caller) and half for freed-by sites (preferring the
-    # outermost non-allocator caller like JS_ThrowError2 over internal free_rt!).
-    _alloc_re = re.compile(r"(?:^|_)free(?:_|$)|_dealloc|delete_object|free_gc|free_zero", re.I)
+    # For UAFs, reserve slots for BOTH active crash frames (prioritizing borrowed-field
+    # caller/callee frames when detected) AND freed-by frames (BOTH the innermost
+    # semantic free owner like JS_Throw AND the outermost caller like JS_ThrowError2).
+    _alloc_re = re.compile(
+        r"(?:^|_)(?:js_free(?:_rt|value(?:rt)?)?|free(?:_|$)|free_object|free_gc|"
+        r"free_zero|__js_freevalue|dealloc|delete_object|unref|decref)",
+        re.I,
+    )
     non_alloc_free = [f for f in free_proj if not _alloc_re.search(f[2])]
-    chosen_free = (non_alloc_free[-2:] if non_alloc_free else free_proj[:2])
-    if free_proj and free_proj[-1] not in chosen_free:
-        chosen_free = [*chosen_free[:1], free_proj[-1]]
+    chosen_free: list[tuple[str, int, str]] = []
+    if non_alloc_free:
+        chosen_free.append(non_alloc_free[0])
+        if non_alloc_free[-1] not in chosen_free:
+            chosen_free.append(non_alloc_free[-1])
+    elif free_proj:
+        chosen_free = free_proj[:2]
+
+    # When CInvariantRepairAnalyzer v4 detects a borrowed-field re-entrant free UAF,
+    # promote the exact borrow caller and use callee frames so Step 0 sees all 3 sides.
+    uaf_priority_frames: list[tuple[str, str, int, str]] = []
+    if str(summary.get("causal_class") or "") in {"same_thread_uaf", "cross_thread_uaf"}:
+        try:
+            uaf_inv = analyze_c_uaf_lifecycle(source_root, summary)
+            for bf in getattr(uaf_inv, "borrowed_fields", ()) or ():
+                for site_label, site_str in (
+                    ("borrow caller", bf.borrow_caller_site),
+                    ("borrowed-use callee", bf.use_callee_site),
+                    ("semantic free owner", bf.freed_site),
+                ):
+                    sm = re.match(r"^([^:]+):(\d+)\s+\(([^)]+)\)$", str(site_str or "").strip())
+                    if sm:
+                        uaf_priority_frames.append(
+                            (site_label, sm.group(1), int(sm.group(2)), sm.group(3))
+                        )
+        except Exception:  # noqa: BLE001 - optional static enrichment
+            uaf_priority_frames = []
+
+    effective_max_frames = max(max_frames, 5) if uaf_priority_frames else max_frames
+    effective_max_chars = max(max_chars, 5800) if uaf_priority_frames else max_chars
+
+    def _is_dup_frame(rel: str, ln: int, fn: str) -> bool:
+        return any(
+            s[1] == rel and (
+                (s[3] == fn and abs(s[2] - ln) < 12)
+                or abs(s[2] - ln) < 4
+            )
+            for s in selected
+        )
 
     selected: list[tuple[str, str, int, str]] = []
-    crash_quota = 2 if chosen_free else max_frames
+    for label, rel, ln, fn in uaf_priority_frames:
+        if len(selected) >= effective_max_frames:
+            break
+        if _is_dup_frame(rel, ln, fn):
+            continue
+        selected.append((label, rel, ln, fn))
+
+    crash_quota = max(len(selected), 2 if chosen_free else effective_max_frames)
     # Pick top crash frame + distinct higher caller frame when available.
     for rel, ln, fn in crash_proj:
-        if len(selected) >= crash_quota:
+        if len(selected) >= crash_quota and len(selected) >= effective_max_frames - len(chosen_free):
             break
-        if any(s[1] == rel and abs(s[2] - ln) < 12 for s in selected):
+        if _is_dup_frame(rel, ln, fn):
             continue
         selected.append(("active crash", rel, ln, fn))
     for rel, ln, fn in chosen_free:
-        if len(selected) >= max_frames:
+        if len(selected) >= effective_max_frames:
             break
-        if any(s[1] == rel and abs(s[2] - ln) < 12 for s in selected):
+        if _is_dup_frame(rel, ln, fn):
             continue
         selected.append(("freed-by", rel, ln, fn))
 
@@ -1755,7 +1844,7 @@ def _build_local_crash_context(
             mark = ">>" if ln == line else "  "
             snippet.append(f"{mark} {ln:5d} {flines[ln - 1]}")
         block = "\n".join(snippet)
-        if used_chars + len(block) > max_chars and blocks:
+        if used_chars + len(block) > effective_max_chars and blocks:
             break
         blocks.append(block)
         used_chars += len(block)

@@ -377,3 +377,22 @@ def test_stateful_without_comparable_subset_is_unverified_reject(
     # is not the case here; this variant only excludes the first input, so the
     # run must not be released by a mismatching corpus signature either.
     assert diff["corpus_kept"] == diff["corpus_total"] - 1
+
+
+def test_stateful_corpus_includes_non_original_layer_b_additions(tmp_path: Path) -> None:
+    """Layer-B newly discovered corpus items (excluding original_signature triggers)
+    must be carried into stress_state_corpus for faithful stateful differential."""
+    runtime = _stateful_runtime(
+        tmp_path,
+        baseline_corpus_rc=1,
+        baseline_corpus_log=PREEXISTING_LAYER_B_LOG,
+        patched_corpus_rc=1,
+        patched_corpus_log=PREEXISTING_LAYER_B_LOG,
+    )
+    corpus_dir = runtime.work_dir / "stress_corpus"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "mut_new_01").write_bytes(b"mutated-stateful-input")
+    result = _tester(runtime, tmp_path).run(OTHER_PATCH)
+    assert result.status == "clean_with_preexisting_note"
+    assert result.differential.get("layer_b_extra_corpus_added") == 1
+    assert any(k.startswith("stress_state_corpus/lb_") for k in runtime.files)

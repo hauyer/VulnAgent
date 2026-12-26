@@ -26,6 +26,7 @@ from vulnagent.research.program_graph import _ts_keepalive, _ts_parser, _ts_text
 
 __all__ = [
     "AllocationSite",
+    "BorrowedFieldHazard",
     "EarlyReturnHazard",
     "FunctionRepairInvariants",
     "PointerAliasHazard",
@@ -177,6 +178,32 @@ class ShallowCopyHazard:
 
 
 @dataclass(frozen=True, slots=True)
+class BorrowedFieldHazard:
+    """Borrowed struct-field handle passed un-pinned across a re-entrant free."""
+
+    freed_site: str
+    freed_expr: str
+    field_name: str
+    borrow_caller_site: str
+    borrow_call_stmt: str
+    use_callee_site: str
+    borrowed_param: str = ""
+    intervening_calls: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "freed_site": self.freed_site,
+            "freed_expr": self.freed_expr,
+            "field_name": self.field_name,
+            "borrow_caller_site": self.borrow_caller_site,
+            "borrow_call_stmt": self.borrow_call_stmt,
+            "use_callee_site": self.use_callee_site,
+            "borrowed_param": self.borrowed_param,
+            "intervening_calls": list(self.intervening_calls),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class UAFLifecycleInvariants:
     """3-stack (use / freed_by / allocated_by) AST ownership & alias summary."""
 
@@ -189,12 +216,13 @@ class UAFLifecycleInvariants:
     freed_fields: tuple[str, ...] = ()
     null_mismatch_bugs: tuple[str, ...] = ()
     shallow_copies: tuple[ShallowCopyHazard, ...] = ()
+    borrowed_fields: tuple[BorrowedFieldHazard, ...] = ()
     free_callers: tuple[str, ...] = ()
     error: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "schema": "c-uaf-lifecycle/1",
+            "schema": "c-uaf-lifecycle/2",
             "causal_class": self.causal_class,
             "use_site": self.use_site,
             "alloc_site": self.alloc_site,
@@ -204,6 +232,7 @@ class UAFLifecycleInvariants:
             "freed_fields": list(self.freed_fields),
             "null_mismatch_bugs": list(self.null_mismatch_bugs),
             "shallow_copies": [s.as_dict() for s in self.shallow_copies],
+            "borrowed_fields": [b.as_dict() for b in self.borrowed_fields],
             "free_callers": list(self.free_callers),
             "error": self.error,
         }
@@ -733,6 +762,47 @@ def _strip_container_src_prefix(raw_file: str) -> str:
     return rel.lstrip("/")
 
 
+_ALLOCATOR_WRAPPER_RE = re.compile(
+    r"^(?:_+)?(?:__interceptor_)?(?:free|malloc|calloc|realloc|"
+    r"js_free(?:_rt|value(?:rt)?)?|free_object|free_gc_object|free_zero_refcount|"
+    r"__js_freevalue(?:rt)?|xfree|av_free|xmlfree|luam_free_?|py_decref|"
+    r"operator\s+(?:new|delete))$",
+    re.IGNORECASE,
+)
+_SEMANTIC_FREE_CALL_RE = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_]*(?:free|unref|release|destroy|delete|decref)[A-Za-z0-9_]*\s*\(([^;]{1,160})\)",
+    re.IGNORECASE,
+)
+
+
+def _is_allocator_wrapper(func_name: str) -> bool:
+    name = str(func_name or "").strip()
+    if not name:
+        return False
+    return bool(_ALLOCATOR_WRAPPER_RE.match(name))
+
+
+def _project_frames(
+    frames: Sequence[dict[str, Any]],
+    root: Path,
+    *,
+    skip_allocator_wrappers: bool = False,
+) -> list[tuple[str, int, str]]:
+    out: list[tuple[str, int, str]] = []
+    for fr in frames or ():
+        raw_f = str(fr.get("file") or "")
+        fn = str(fr.get("function") or "")
+        ln = int(fr.get("line") or 0)
+        if not raw_f or ln <= 0 or "llvm-project" in raw_f or "/lib/" in raw_f:
+            continue
+        if skip_allocator_wrappers and _is_allocator_wrapper(fn):
+            continue
+        rel = _strip_container_src_prefix(raw_f)
+        if (root / rel).is_file():
+            out.append((rel, ln, fn))
+    return out
+
+
 def _first_project_frame(
     frames: Sequence[dict[str, Any]],
     root: Path,
@@ -756,6 +826,156 @@ def _first_project_frame(
     return None
 
 
+def _extract_c_param_at_index(
+    lines: Sequence[str],
+    func_start: int,
+    arg_index: int,
+) -> str:
+    """Return the C parameter name at 0-based ``arg_index`` from a function header."""
+    if func_start <= 0 or arg_index < 0:
+        return ""
+    header = " ".join(
+        s.strip() for s in lines[max(0, func_start - 1) : min(len(lines), func_start + 5)]
+    )
+    open_p = header.find("(")
+    if open_p < 0:
+        return ""
+    close_p = header.find(")", open_p + 1)
+    if close_p < 0:
+        return ""
+    params = [p.strip() for p in header[open_p + 1 : close_p].split(",") if p.strip()]
+    if arg_index >= len(params):
+        return ""
+    tokens = [
+        t for t in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", params[arg_index])
+        if t not in _C_STOPWORDS
+    ]
+    return tokens[-1] if tokens else ""
+
+
+def _detect_borrowed_field_uaf(
+    root: Path,
+    crash_proj: Sequence[tuple[str, int, str]],
+    free_proj_semantic: Sequence[tuple[str, int, str]],
+) -> list[BorrowedFieldHazard]:
+    """Detect borrowed struct-field handles freed re-entrantly while a callee uses them.
+
+    Pattern (target-agnostic):
+    1. Semantic ``freed_by`` frame calls a free/unref/release wrapper on a struct slot
+       (e.g. ``JS_FreeValue(ctx, rt->current_exception)`` -> slot ``current_exception``).
+    2. A caller frame in ``crash_frames`` passes ``...->current_exception`` directly
+       as an argument into an inner use-stack callee without pinning/duplicating it.
+    3. Between callee entry and the crashing call/deref line, the callee invokes
+       intervening helper(s) (e.g. string/buffer allocation) that can re-entrantly
+       trigger the free on that slot, leaving the callee's parameter dangling.
+    """
+    if not crash_proj or not free_proj_semantic:
+        return []
+
+    file_lines_cache: dict[str, list[str]] = {}
+
+    def _lines_for(rel: str) -> list[str]:
+        cached = file_lines_cache.get(rel)
+        if cached is None:
+            try:
+                cached = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                cached = []
+            file_lines_cache[rel] = cached
+        return cached
+
+    # 1. Extract semantic freed struct-field slots from non-allocator freed_by frames.
+    freed_slots: list[tuple[str, str, str]] = []  # (site, expr, field_name)
+    seen_fields: set[str] = set()
+    for rel, ln, fn in free_proj_semantic[:4]:
+        flines = _lines_for(rel)
+        if not flines:
+            continue
+        win = " ".join(
+            s.strip() for s in flines[max(0, ln - 2) : min(len(flines), ln + 3)]
+        )
+        for cm in _SEMANTIC_FREE_CALL_RE.finditer(win):
+            args_str = cm.group(1)
+            for fm in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*(?:->|\.)([A-Za-z_][A-Za-z0-9_]{3,}))", args_str):
+                expr, fld = fm.group(1), fm.group(2)
+                if fld not in seen_fields:
+                    seen_fields.add(fld)
+                    freed_slots.append((f"{rel}:{ln} ({fn})", expr, fld))
+    if not freed_slots:
+        return []
+
+    # 2. Scan caller frames in crash_frames for an un-pinned pass of `->field` to a callee frame.
+    hazards: list[BorrowedFieldHazard] = []
+    seen_hazards: set[tuple[str, str, str]] = set()
+    for caller_idx in range(1, min(len(crash_proj), 9)):
+        c_rel, c_ln, c_fn = crash_proj[caller_idx]
+        clines = _lines_for(c_rel)
+        if not clines:
+            continue
+        # Search within the enclosing caller function (or +-18 lines around c_ln)
+        # because ASan lines may point to the closing line or adjacent statement.
+        lo = max(1, c_ln - 18)
+        hi = min(len(clines), c_ln + 8)
+        caller_block = "\n".join(clines[lo - 1 : hi])
+        for callee_idx in range(caller_idx - 1, max(-1, caller_idx - 3), -1):
+            t_rel, t_ln, t_fn = crash_proj[callee_idx]
+            if not t_fn:
+                continue
+            call_re = re.compile(rf"\b{re.escape(t_fn)}\s*\(([^;]{{1,260}})\)")
+            for m in call_re.finditer(caller_block):
+                call_stmt = " ".join(m.group(0).split())[:180]
+                args_raw = [a.strip() for a in m.group(1).split(",")]
+                for freed_site, freed_expr, fld in freed_slots:
+                    arg_hit_idx = -1
+                    for a_i, arg_txt in enumerate(args_raw):
+                        if re.search(rf"(?:->|\.){re.escape(fld)}\b", arg_txt):
+                            # Ignore if caller explicitly pinned/duplicated ownership in-place.
+                            if re.search(r"\b\w*(?:dup|ref|retain|inc_?ref|clone)\w*\s*\(", arg_txt, re.I):
+                                continue
+                            arg_hit_idx = a_i
+                            break
+                    if arg_hit_idx < 0:
+                        continue
+                    hkey = (fld, f"{c_rel}:{c_fn}", f"{t_rel}:{t_fn}")
+                    if hkey in seen_hazards:
+                        continue
+                    seen_hazards.add(hkey)
+
+                    # Find callee parameter name and intervening calls before t_ln.
+                    tlines = _lines_for(t_rel)
+                    inv_callee = analyze_c_function_invariants(root, t_rel, t_ln)
+                    fn_start = inv_callee.start_line if (not inv_callee.error and inv_callee.start_line > 0) else max(1, t_ln - 25)
+                    param_name = _extract_c_param_at_index(tlines, fn_start, arg_hit_idx)
+                    intervening: list[str] = []
+                    for iln in range(fn_start + 1, min(len(tlines), t_ln)):
+                        itxt = tlines[iln - 1]
+                        if re.match(r"^\s*(?://|/\*|\*)", itxt):
+                            continue
+                        for icm in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(", itxt):
+                            cname = icm.group(1)
+                            if cname in _C_STOPWORDS or cname in {"unlikely", "likely", "sizeof"}:
+                                continue
+                            entry = f"L{iln}: {cname}()"
+                            if entry not in intervening:
+                                intervening.append(entry)
+                            if len(intervening) >= 5:
+                                break
+                        if len(intervening) >= 5:
+                            break
+                    call_line = lo + caller_block[: m.start()].count("\n")
+                    hazards.append(BorrowedFieldHazard(
+                        freed_site=freed_site,
+                        freed_expr=freed_expr,
+                        field_name=fld,
+                        borrow_caller_site=f"{c_rel}:{call_line} ({c_fn})",
+                        borrow_call_stmt=call_stmt,
+                        use_callee_site=f"{t_rel}:{t_ln} ({t_fn})",
+                        borrowed_param=param_name,
+                        intervening_calls=tuple(intervening[:5]),
+                    ))
+    return hazards[:4]
+
+
 def analyze_c_uaf_lifecycle(
     source_root: str | Path,
     asan_summary: dict[str, Any],
@@ -774,9 +994,19 @@ def analyze_c_uaf_lifecycle(
     if not root.is_dir():
         return UAFLifecycleInvariants(causal_class=causal, error="source_root_missing")
 
-    use_f = _first_project_frame(asan_summary.get("crash_frames") or (), root)
-    free_f = _first_project_frame(asan_summary.get("freed_by") or (), root)
+    crash_proj = _project_frames(asan_summary.get("crash_frames") or (), root)
+    free_proj_semantic = _project_frames(
+        asan_summary.get("freed_by") or (), root, skip_allocator_wrappers=True
+    )
+    use_f = crash_proj[0] if crash_proj else _first_project_frame(asan_summary.get("crash_frames") or (), root)
+    free_f = (
+        free_proj_semantic[0]
+        if free_proj_semantic
+        else _first_project_frame(asan_summary.get("freed_by") or (), root)
+    )
     alloc_f = _first_project_frame(asan_summary.get("previously_allocated_by") or (), root)
+
+    borrowed_fields = _detect_borrowed_field_uaf(root, crash_proj, free_proj_semantic)
 
     use_site = f"{use_f[0]}:{use_f[1]} ({use_f[2]})" if use_f else ""
     free_site = f"{free_f[0]}:{free_f[1]} ({free_f[2]})" if free_f else ""
@@ -808,6 +1038,12 @@ def analyze_c_uaf_lifecycle(
             line_txt = flines[idx - 1]
             fm = re.search(r"\bfree\s*\(\s*([A-Za-z_][A-Za-z0-9_.\->]*)\s*\)", line_txt)
             if not fm:
+                scm = _SEMANTIC_FREE_CALL_RE.search(line_txt)
+                if scm:
+                    for sm in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*->([A-Za-z_][A-Za-z0-9_.]*)", scm.group(1)):
+                        fld = sm.group(1)
+                        if fld and fld not in freed_fields:
+                            freed_fields.append(fld)
                 continue
             expr = fm.group(1).strip()
             field_tail = expr.split("->", 1)[1] if "->" in expr else expr
@@ -938,7 +1174,12 @@ def analyze_c_uaf_lifecycle(
                 if re.search(r"\b\w*(?:enqueue|dispatch|spawn|worker_threads_\w+|pthread_create|pthread_join)\s*\(", dtxt):
                     if not re.match(r"^\s*(?:static\s+)?(?:void|int|unsigned)\s+", dtxt):
                         disp_calls.append(f"L{dln}: {dtxt.strip()[:85]}")
-            if nullified or unnullified:
+            nearby_blk = "\n".join(slines[max(0, idx - 35) : min(len(slines), idx + 35)])
+            touches_freed_field = any(
+                (f"{src_v}->{fld}" in nearby_blk or f"{dst_v}->{fld}" in nearby_blk)
+                for fld in freed_fields
+            )
+            if nullified or (unnullified and touches_freed_field):
                 shallow_copies.append(ShallowCopyHazard(
                     file=rel,
                     line=idx,
@@ -963,6 +1204,7 @@ def analyze_c_uaf_lifecycle(
         freed_fields=tuple(freed_fields[:10]),
         null_mismatch_bugs=tuple(null_mismatches[:4]),
         shallow_copies=tuple(shallow_copies[:4]),
+        borrowed_fields=tuple(borrowed_fields[:4]),
         free_callers=tuple(free_callers[:8]),
     )
 
@@ -970,7 +1212,7 @@ def analyze_c_uaf_lifecycle(
 def format_uaf_lifecycle_brief(
     uaf: UAFLifecycleInvariants,
     *,
-    max_chars: int = 2400,
+    max_chars: int = 2800,
 ) -> str:
     """Format the 3-stack UAF ownership/alias briefing for PatchInvestigationAgent."""
     if uaf.error:
@@ -984,9 +1226,35 @@ def format_uaf_lifecycle_brief(
         t_note = f" -> `{uaf.alloc_target}`" if uaf.alloc_target else ""
         lines.append(f"- Allocated by: {uaf.alloc_site}{t_note}")
     if uaf.free_site:
-        lines.append(f"- Freed by: {uaf.free_site}")
+        lines.append(f"- Semantic free owner: {uaf.free_site}")
     if uaf.freed_fields:
         lines.append(f"- All fields freed by `{uaf.free_function}`: {', '.join(uaf.freed_fields)}")
+    if uaf.borrowed_fields:
+        lines.append(
+            "- BORROWED-FIELD RE-ENTRANT FREE UAF DETECTED (ROOT CAUSE PATTERN: "
+            "caller passes a mutable struct-field handle UN-PINNED into a callee that "
+            "allocates/throws before dereferencing the handle!):"
+        )
+        for bf in uaf.borrowed_fields:
+            param_note = f" (callee param `{bf.borrowed_param}`)" if bf.borrowed_param else ""
+            lines.append(
+                f"  * Free owner `{bf.freed_site}` frees/overwrites `{bf.freed_expr}` (slot `{bf.field_name}`)."
+            )
+            lines.append(
+                f"  * Caller `{bf.borrow_caller_site}` passes `{bf.field_name}` un-pinned into "
+                f"`{bf.use_callee_site}`{param_note}: `{bf.borrow_call_stmt}`"
+            )
+            if bf.intervening_calls:
+                lines.append(
+                    "  * Intervening calls before crash deref inside callee: "
+                    + ", ".join(bf.intervening_calls)
+                )
+            lines.append(
+                f"  * FIX INVARIANT: pin/duplicate the handle's refcount/ownership across the "
+                f"callee (e.g. Dup before / Free on exit, or pass owned handle and check "
+                f"allocation/exception failures before dereferencing `{bf.borrowed_param or bf.field_name}`) "
+                "so re-entrant overwrite of the slot cannot free the object while in use, with zero leaks."
+            )
     if uaf.null_mismatch_bugs:
         lines.append("- Post-free NULL mismatch bug(s) detected:")
         for bug in uaf.null_mismatch_bugs:

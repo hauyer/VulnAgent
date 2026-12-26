@@ -781,6 +781,51 @@ class PatchStressTester:
                     "file": rel, "name": item.name, "sha256": item.sha256,
                     "bytes": len(item.data),
                 })
+            # Also include newly discovered Layer-B corpus units (up to 16) that do not
+            # themselves trigger ``original_signature`` on the pristine baseline, so
+            # stateful multi-input sequences discovered during Layer-B fuzzing are
+            # faithfully replayed on both baseline and patched builds.
+            kept_shas = {item.sha256 for item in kept}
+            if self._crash_unit:
+                kept_shas.add(hashlib.sha256(self._crash_unit).hexdigest())
+            extra_added = 0
+            rt_corpus_dir = Path(getattr(self.runtime, "work_dir", "") or "") / "stress_corpus"
+            if rt_corpus_dir.is_dir():
+                for extra_file in sorted(rt_corpus_dir.iterdir()):
+                    if extra_added >= 16:
+                        break
+                    if not extra_file.is_file() or extra_file.name.startswith("seed_"):
+                        continue
+                    try:
+                        edata = extra_file.read_bytes()
+                    except OSError:
+                        continue
+                    if not edata or len(edata) > 512 * 1024:
+                        continue
+                    esha = hashlib.sha256(edata).hexdigest()
+                    if esha in kept_shas:
+                        continue
+                    kept_shas.add(esha)
+                    self.runtime.put_bytes("stress_state_unit.bin", edata)
+                    eprobe = self.runtime.run_fuzzer(
+                        poc_name="stress_state_unit.bin", timeout=self.run_timeout)
+                    ecrashed = looks_like_crash(
+                        eprobe.output, eprobe.rc, eprobe.timed_out)
+                    esig = extract_crash_signature(eprobe.output) if ecrashed else {}
+                    if ecrashed and self._signatures_equal(esig, self.original_signature):
+                        excluded.append(f"layer_b:{extra_file.name}")
+                        continue
+                    erel = f"stress_state_corpus/lb_{extra_added:02d}.bin"
+                    self.runtime.put_bytes(erel, edata)
+                    manifest.append({
+                        "file": erel,
+                        "name": f"layer_b:{extra_file.name}",
+                        "sha256": esha,
+                        "bytes": len(edata),
+                    })
+                    extra_added += 1
+            if extra_added:
+                differential["layer_b_extra_corpus_added"] = extra_added
             # Also append the exact Layer-B crash unit when it is not already in
             # ``kept`` and does not itself trigger ``original_signature`` on the
             # pristine baseline, so stateful replays actually exercise the unit

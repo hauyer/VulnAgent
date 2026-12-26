@@ -570,6 +570,9 @@ def structured_crash_excerpt(
     scan_pos = error_index + 1
     for offset, line in enumerate(lines[error_index + 1:], start=error_index + 1):
         stripped = line.strip()
+        if frames == 0 and re.match(r"^(?:READ|WRITE) of size \d+\b", stripped):
+            excerpt.append(stripped)
+            continue
         if re.match(r"^#\d+\s", stripped):
             if frames < max_frames:
                 excerpt.append(stripped)
@@ -800,9 +803,9 @@ def format_stress_failure(stress_record: dict) -> str:
             f"rc={layer_b.get('rc')} seconds={layer_b.get('seconds')} "
             f"corpus={layer_b.get('corpus')}")
         excerpt = structured_crash_excerpt(
-            str(layer_b.get("log_tail") or ""), max_frames=5)
+            str(layer_b.get("log_tail") or ""), max_frames=8)
         if excerpt:
-            lines.extend(["Layer B ERROR + top 5 frames:", excerpt])
+            lines.extend(["Layer B ERROR + top 8 frames:", excerpt])
     lines.append(
         "Do not only guard the observed comparison; close the whole "
         "length/overflow precondition that lets this class of input reach the "
