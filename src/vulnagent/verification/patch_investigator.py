@@ -1652,6 +1652,93 @@ class PatchInvestigationAgent:
             "compile": self.last_compile})
 
 
+def _extract_active_crash_excerpt(
+    prior_observation: str,
+    previous_feedback: str,
+) -> str:
+    """Extract an active downstream/stress Sanitizer stack from round feedback.
+
+    When incremental repair has already eliminated the Round-0 PoC crash and
+    Stress/progression uncovers a *new* bug, pivoting ``PatchInvestigator``'s
+    crash log onto this active stack lets ``CInvariantRepairAnalyzer`` analyze
+    the live bug (including its ``freed by`` stack) instead of the solved one.
+    """
+    for blob in (prior_observation, previous_feedback):
+        text = str(blob or "")
+        if not text.strip():
+            continue
+        m = re.search(
+            r"(?:==\d+==ERROR:|ERROR:\s*(?:Address|Leak|UndefinedBehavior|Memory|Thread)Sanitizer|"
+            r"runtime error:|AddressSanitizer:|LeakSanitizer:)",
+            text,
+        )
+        if m is None:
+            continue
+        line_start = text.rfind("\n", 0, m.start())
+        excerpt = text[line_start + 1 if line_start >= 0 else 0 :].strip()
+        if re.search(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+", excerpt):
+            return excerpt[:4000]
+    return ""
+
+
+def _build_local_crash_context(
+    source_root: Path,
+    crash_text: str,
+    *,
+    radius: int = 18,
+    max_frames: int = 4,
+    max_chars: int = 3800,
+) -> str:
+    """Read compact source windows around project frames in an active crash log."""
+    if not source_root or not source_root.is_dir() or not crash_text:
+        return ""
+    summary = parse_asan_stacks(crash_text)
+    raw_frames: list[tuple[str, dict[str, Any]]] = []
+    for fr in list(summary.get("crash_frames") or summary.get("frames") or [])[:4]:
+        raw_frames.append(("active crash", fr))
+    for fr in list(summary.get("freed_by") or [])[:10]:
+        raw_frames.append(("freed-by", fr))
+    blocks: list[str] = []
+    seen_sites: set[tuple[str, int]] = set()
+    used_chars = 0
+    for label, fr in raw_frames:
+        raw_file = str(fr.get("file") or "").replace("\\", "/")
+        line = int(fr.get("line") or 0)
+        func = str(fr.get("function") or "")
+        if not raw_file or line <= 0 or "llvm-project" in raw_file or "/lib/" in raw_file:
+            continue
+        rel = raw_file
+        if rel.startswith("/src/"):
+            parts = rel[5:].split("/", 1)
+            rel = parts[1] if len(parts) == 2 else parts[0]
+        rel = rel.lstrip("./").lstrip("/")
+        fpath = source_root / rel
+        if not fpath.is_file():
+            continue
+        site_key = (rel, line // 10)
+        if site_key in seen_sites:
+            continue
+        seen_sites.add(site_key)
+        try:
+            flines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        lo = max(1, line - radius)
+        hi = min(len(flines), line + radius)
+        snippet = [f"=== Active {label} frame: {rel}:{line} ({func}) ==="]
+        for ln in range(lo, hi + 1):
+            mark = ">>" if ln == line else "  "
+            snippet.append(f"{mark} {ln:5d} {flines[ln - 1]}")
+        block = "\n".join(snippet)
+        if used_chars + len(block) > max_chars and blocks:
+            break
+        blocks.append(block)
+        used_chars += len(block)
+        if len(blocks) >= max_frames:
+            break
+    return "\n\n".join(blocks)
+
+
 class InvestigatorPatchGenerator:
     """Adapter-compatible generator that returns only a compiled diff.
 
@@ -1743,11 +1830,28 @@ class InvestigatorPatchGenerator:
         if active_browser is None:
             from vulnagent.research.code_browser import WorkspaceCodeBrowser
             active_browser = WorkspaceCodeBrowser(active_source_root)
+        prev_fb_raw = str(getattr(previous_attempt, "feedback", "") or "")
+        active_crash_pivoted = False
+        effective_crash_log = crash_log
+        effective_source_context = source_context
+        if incremental_base:
+            pivoted = _extract_active_crash_excerpt(prior_observation, prev_fb_raw)
+            if pivoted:
+                orig_frames = list(parse_asan_stacks(crash_log).get("crash_frames") or [])
+                new_frames = list(parse_asan_stacks(pivoted).get("crash_frames") or [])
+                orig_top = str(orig_frames[0].get("function") or "") if orig_frames else ""
+                new_top = str(new_frames[0].get("function") or "") if new_frames else ""
+                if new_top and new_top != orig_top:
+                    active_crash_pivoted = True
+                    effective_crash_log = pivoted
+                    local_ctx = _build_local_crash_context(active_source_root, pivoted)
+                    if local_ctx:
+                        effective_source_context = local_ctx
         investigator = PatchInvestigator(
             active_source_root,
             active_browser,
             work_dir=work_dir,
-            crash_log=crash_log,
+            crash_log=effective_crash_log,
             harness_files=self.harness_files,
             build_files=self.build_files,
             max_tool_calls=self.max_tool_calls,
@@ -1757,20 +1861,29 @@ class InvestigatorPatchGenerator:
         )
         feedback = ""
         incremental_note = (
-            "\nINCREMENTAL REPAIR MODE: the source tree you are reading "
-            "already contains the best-so-far cumulative patch (earlier "
-            "crash eliminated, ft not collapsed). Make the smallest "
-            "additional edit needed to eliminate the remaining crash(es) "
-            "shown in the latest crash log/feedback on top of it; do not "
-            "revert or rewrite unrelated prior edits.\n"
-            if incremental_base else ""
+            "\nINCREMENTAL REPAIR MODE (ACTIVE CRASH PIVOT): the source tree "
+            "you are reading ALREADY contains the verified cumulative patch "
+            "that eliminated the earlier PoC crash(es). Those earlier fixes "
+            "are LOCKED — do NOT revert, delete, or re-edit already-fixed "
+            "functions unless they appear in the NEW active crash stack above. "
+            "Make ONLY the minimal additional edit needed to fix the NEW "
+            "active crash stack (both use and freed-by sites)!\n"
+            if (incremental_base and active_crash_pivoted)
+            else (
+                "\nINCREMENTAL REPAIR MODE: the source tree you are reading "
+                "already contains the best-so-far cumulative patch (earlier "
+                "crash eliminated, ft not collapsed). Make the smallest "
+                "additional edit needed to eliminate the remaining crash(es) "
+                "shown in the latest crash log/feedback on top of it; do not "
+                "revert or rewrite unrelated prior edits.\n"
+                if incremental_base else ""
+            )
         )
         if compact_context:
             previous_diff = str(
                 getattr(previous_attempt, "diff_text", "") or "")[:3000]
             previous_feedback = (
-                "" if prior_observation else str(
-                    getattr(previous_attempt, "feedback", "") or "")[:3500]
+                "" if prior_observation else prev_fb_raw[:3500]
             )
             feedback = (
                 f"\nPrevious diff (round "
@@ -1782,8 +1895,8 @@ class InvestigatorPatchGenerator:
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"crash_log_excerpt:\n{crash_log[:2000]}\n"
-                f"source_context:\n{source_context[:3200]}\n"
+                f"crash_log_excerpt:\n{effective_crash_log[:2400]}\n"
+                f"source_context:\n{effective_source_context[:3400]}\n"
                 f"{incremental_note}{feedback}"
             )
         else:
@@ -1793,7 +1906,7 @@ class InvestigatorPatchGenerator:
             if previous_attempt is not None and not prior_observation:
                 feedback = (
                     f"\nPrevious real failure feedback: "
-                    f"{str(getattr(previous_attempt, 'feedback', '') or '')[:3500]}\n"
+                    f"{prev_fb_raw[:3500]}\n"
                     f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
                 )
             elif previous_attempt is not None:
@@ -1807,8 +1920,8 @@ class InvestigatorPatchGenerator:
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"crash_log_excerpt:\n{crash_log[:2200]}\n"
-                f"source_context (use read_lines for deeper code):\n{source_context[:3800]}\n"
+                f"crash_log_excerpt:\n{effective_crash_log[:2600]}\n"
+                f"source_context (use read_lines for deeper code):\n{effective_source_context[:3800]}\n"
                 f"{incremental_note}{feedback}"
             )
         result = await PatchInvestigationAgent(

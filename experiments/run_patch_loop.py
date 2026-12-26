@@ -1736,19 +1736,30 @@ async def main_async(args: argparse.Namespace) -> int:
                     "note": suggestion.note}))
                 print(f"[round {round_index}] model returned no unified diff")
                 if len(round_branches) == 1:
+                    prev_runtime_fb = str(
+                        prior_observation
+                        or getattr(previous, "feedback", "")
+                        or ""
+                    ).strip()
+                    rejection_msg = (
+                        (suggestion.note or "")
+                        + "\nYour previous attempt produced no usable diff "
+                        "(semantic audit rejected or unparsable). Do NOT repeat "
+                        "that edit; address the active runtime crash below."
+                    )
+                    preserved_fb = (
+                        f"{rejection_msg}\n\n[ACTIVE RUNTIME FAILURE PRESERVED]\n"
+                        f"{prev_runtime_fb}"
+                        if prev_runtime_fb else rejection_msg
+                    )
                     previous = PatchDiffAttempt(
                         round_index=round_index,
-                        diff_text="",
-                        feedback=(suggestion.note or "") +
-                                 "\nYour answer had no parsable unified diff. Reply with "
-                                 "the diff only.",
+                        diff_text=str(getattr(previous, "diff_text", "") or ""),
+                        feedback=preserved_fb[:4000],
                     )
                     consecutive_failures += 1
                     require_probe = False
-                    prior_observation = (
-                        "The previous round produced no parsable diff. Use the exact "
-                        "failure evidence below and submit a concrete edit next round.\n"
-                        + (suggestion.note or ""))[:2500]
+                    prior_observation = preserved_fb[:3600]
                 continue
             print(f"[round {round_index}] running container validation ...")
             raw_diff = suggestion.diff_text

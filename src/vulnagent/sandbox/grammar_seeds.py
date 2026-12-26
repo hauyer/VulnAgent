@@ -240,6 +240,92 @@ def _minimal_rar5(
     return b"Rar!\x1a\x07\x01\x00" + main_hdr + file_hdr + end_hdr
 
 
+def _minimal_png_custom(
+    width: int,
+    height: int,
+    bit_depth: int,
+    color_type: int,
+    *,
+    interlace: int = 0,
+    plte_bytes: bytes = b"",
+    trns_bytes: bytes = b"",
+    filter_byte: int = 0,
+    raw_scanlines: bytes | None = None,
+) -> bytes:
+    """RFC 2083 PNG constructor with exact chunk CRC32 & zlib Adler32 for edge-case testing."""
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, interlace)
+    out = bytearray(b"\x89PNG\r\n\x1a\n")
+    out += _chunk(b"IHDR", ihdr)
+    if plte_bytes:
+        out += _chunk(b"PLTE", plte_bytes)
+    if trns_bytes:
+        out += _chunk(b"tRNS", trns_bytes)
+    if raw_scanlines is None:
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type, 3)
+        bpr = max(1, (width * channels * bit_depth + 7) // 8)
+        row = bytes([filter_byte & 0xFF]) + bytes((i * 37) & 0xFF for i in range(bpr))
+        raw_scanlines = row * max(1, min(height, 16))
+    out += _chunk(b"IDAT", zlib.compress(raw_scanlines))
+    out += _chunk(b"IEND", b"")
+    return bytes(out)
+
+
+def repair_format_checksums(raw: bytes) -> bytes:
+    """Recompute standard container checksums (PNG chunk CRC32, RAR5 header CRC32 & LZ XOR)
+    after structure/byte mutations so mutants bypass trivial checksum gates and penetrate
+    deep codec/parser state machines.
+    """
+    if len(raw) >= 16 and raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        out = bytearray(raw[:8])
+        pos = 8
+        n = len(raw)
+        while pos + 12 <= n:
+            clen = struct.unpack(">I", raw[pos : pos + 4])[0]
+            ctype = raw[pos + 4 : pos + 8]
+            if pos + 12 + clen > n or clen > 1_000_000:
+                out += raw[pos:]
+                break
+            body = raw[pos + 8 : pos + 8 + clen]
+            crc = zlib.crc32(ctype + body) & 0xFFFFFFFF
+            out += struct.pack(">I", clen) + ctype + body + struct.pack(">I", crc)
+            pos += 12 + clen
+        return bytes(out)
+    if len(raw) >= 16 and raw.startswith(b"Rar!\x1a\x07\x01\x00"):
+        out = bytearray(raw)
+        pos = 8
+        n = len(out)
+        while pos + 5 <= n:
+            # Parse RAR5 header size vint starting at pos+4
+            vpos = pos + 4
+            hsize = 0
+            shift = 0
+            while vpos < n and shift < 28:
+                b = out[vpos]
+                vpos += 1
+                hsize |= (b & 0x7F) << shift
+                shift += 7
+                if not (b & 0x80):
+                    break
+            if hsize == 0 or vpos + hsize > n:
+                break
+            htype = out[vpos] if vpos < n else 0
+            crc = zlib.crc32(bytes(out[pos + 4 : vpos + hsize])) & 0xFFFFFFFF
+            out[pos : pos + 4] = struct.pack("<I", crc)
+            pos = vpos + hsize
+            # Immediately after a RAR5 File Header (htype == 2), repair the inline
+            # LZ block XOR checksum (`0x5A ^ bflags ^ bsz`) when table_present is set.
+            if htype == 2 and pos + 3 <= n and (out[pos] & 0x80):
+                bflags = out[pos]
+                bsz = out[pos + 2]
+                out[pos + 1] = (0x5A ^ bflags ^ bsz) & 0xFF
+                break
+        return bytes(out)
+    return raw
+
+
 def _minimal_xml_dtd_nested(depth: int = 24, child_name: bytes = b"elem") -> bytes:
     """RFC XML 1.0 document with nested <!ELEMENT> content model exercising DTD validation."""
     inner = child_name
@@ -299,7 +385,9 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"<a xmlns:p='urn:x' p:k='v'><p:c/></a>",
         _minimal_xml_dtd_nested(depth=24, child_name=b"longname_el"),
         _minimal_xml_dtd_nested(depth=64, child_name=b"abcdefghijklmnopqrstuvwxyz012345"),
+        _minimal_xml_dtd_nested(depth=96, child_name=b"el_" + b"x" * 40),
         b"<!DOCTYPE r [<!ELEMENT r (" + b",".join(f"child_{i:02d}".encode("ascii") for i in range(64)) + b")>]><r><bad/></r>",
+        b"<!DOCTYPE r [<!ELEMENT r (" + b"|".join(f"n_{i:03d}_abcdef".encode("ascii") for i in range(96)) + b")+>]><r><mismatch/></r>",
     ),
     "javascript": (
         b"for (var k in {a:1,b:2}) { delete this[k]; }",
@@ -324,6 +412,11 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"local s = 'a'; for i=1,14 do s = s .. s end; local t = {[s]=1, 1, 2, 3}; return #s, #t",
         b"local function m() return 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 end local t = {m(), m(), m()}; return #t",
         b"local _ENV = {a=1, b=2}; local function f() return a + b end return f()",
+        b"local a <close> = nil; local function g(n) local b <close> = nil; if n > 0 then return g(n-1) end end return g(64)",
+        b"local function f(a,b,c) return a and b or c end local t={}; for i=1,64 do t[i]=function(...) return f(...,i,t) end end return t[64](1,2,3)",
+        b"local function e(n) if n==0 then return 1/0 + ({})[1] end return e(n-1) end return e(40)",
+        b"local function u() local x=1; return function() local y=x; return function() x=y+1; return x end end end local f=u()(); return f(), f()",
+        b"local t = {1,2,3}; for i=1,12 do t = {t, t, [i]=t} end; return #t",
         # Stdlib-enabled Lua 5.4 templates (for harnesses that open standard libraries)
         b"local t = setmetatable({}, {__index=function() return 1 end}); return t.x",
         b"local co = coroutine.create(function(a) coroutine.yield(a+1) end); coroutine.resume(co, 1)",
@@ -361,6 +454,14 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         _minimal_valid_png(2, 2, 16, 6),
         _minimal_valid_png(4, 2, 8, 3, add_trns=True),
         _minimal_valid_png(8, 8, 8, 2, interlace=1, add_trns=True),
+        _minimal_png_custom(1, 1, 1, 0, interlace=1, filter_byte=1),
+        _minimal_png_custom(3, 3, 2, 3, plte_bytes=b"\xff\x00\x00\x00\xff\x00\x00\x00\xff", trns_bytes=b"\x80\x40\x20\x10\x00", interlace=1),
+        _minimal_png_custom(5, 5, 4, 3, plte_bytes=b"\x11\x22\x33" * 4, trns_bytes=b"\xff" * 20, filter_byte=2),
+        _minimal_png_custom(2, 2, 16, 0, trns_bytes=b"\x00\x01", filter_byte=3),
+        _minimal_png_custom(2, 2, 16, 2, trns_bytes=b"\x00\x01\x00\x02\x00\x03", filter_byte=4),
+        _minimal_png_custom(3, 2, 16, 4, interlace=1, filter_byte=4),
+        _minimal_png_custom(7, 5, 8, 6, interlace=1, filter_byte=4),
+        _minimal_png_custom(4, 4, 8, 3, plte_bytes=b"\x00\x00\x00", trns_bytes=b"\x00" * 256),
         _minimal_bmp(4, -4, 32, 3),
         _minimal_bmp(8, 4, 8, 1, body=b"\x08\x01\x00\x00\x00\x02\x04\x04\x04\x01\x00\x01"),
         _minimal_bmp(8, 4, 4, 2, body=b"\x08\x12\x00\x00\x00\x02\x10\x10\x00\x01"),
@@ -583,5 +684,6 @@ def generate_per_file_mutations(
             c1 = rng.randrange(1, max(2, n))
             c2 = rng.randrange(0, max(1, len(other)))
             src = bytearray(bytes(src[:c1]) + other[c2:])
-        _push(bytes(src))
+        mutated = repair_format_checksums(bytes(src))
+        _push(mutated)
     return out
