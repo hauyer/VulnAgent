@@ -326,6 +326,20 @@ _ERROR_RE = re.compile(r"(?P<kind>heap-[a-z-]+|stack-[a-z-]+|global-[a-z-]+)")
 _UBSAN_RE = re.compile(r"runtime error:\s*(?P<kind>[^\n]+)")
 _THREAD_RE = re.compile(r"\bthread\s+(?P<tid>T\d+)\b", re.IGNORECASE)
 _LEAK_BYTES_RE = re.compile(r"Direct leak of\s+(?P<bytes>\d+)\s+byte", re.IGNORECASE)
+_ASSERTION_FAIL_RE = re.compile(
+    r"(?:^|\s)(?P<file>[^:\s]+\.(?:c|cc|cpp|cxx|h|hh|hpp)):(?P<line>\d+):\s*"
+    r"(?:(?P<sig>[^:]+?):\s*)?Assertion\s+[`'\"](?P<expr>[^`'\"]+)[`'\"]\s+failed",
+    re.IGNORECASE,
+)
+
+
+def _extract_c_func_from_sig(sig: str) -> str:
+    text = str(sig or "").strip()
+    if not text:
+        return ""
+    head = text.split("(", 1)[0].strip()
+    m = re.search(r"([A-Za-z_][A-Za-z0-9_:~]*)\s*$", head)
+    return m.group(1) if m else head[:80]
 
 
 def parse_asan_stacks(log: str) -> dict[str, Any]:
@@ -338,11 +352,22 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
     freed_thread = ""
     allocated_thread = ""
     leak_bytes = 0
+    assertion_expr = ""
+    assertion_file = ""
+    assertion_line = 0
+    assertion_func = ""
     crash: list[dict[str, Any]] = []
     freed: list[dict[str, Any]] = []
     allocated: list[dict[str, Any]] = []
     section = "crash"
     for line in lines:
+        if not assertion_expr and "assertion" in line.lower() and "failed" in line.lower():
+            am = _ASSERTION_FAIL_RE.search(line)
+            if am:
+                assertion_file = am.group("file").strip()
+                assertion_line = int(am.group("line"))
+                assertion_func = _extract_c_func_from_sig(am.group("sig") or "")
+                assertion_expr = am.group("expr").strip()[:200]
         err_m = _ERROR_RE.search(line)
         if err_m:
             error_kind = err_m.group("kind")
@@ -387,6 +412,16 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
             bucket = {"crash": crash, "freed": freed, "allocated": allocated}[section]
             if len(bucket) < _MAX_FRAMES:
                 bucket.append(item)
+    if assertion_expr and assertion_file and assertion_line > 0:
+        if not error_kind:
+            error_kind = "assertion-failure"
+        crash.insert(0, {
+            "index": -1,
+            "function": assertion_func or "assert",
+            "file": assertion_file,
+            "line": assertion_line,
+            "column": 0,
+        })
     cross_thread_uaf = bool(
         crash_thread and freed_thread and crash_thread != freed_thread
     )
@@ -401,6 +436,8 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
         causal_class = "stack_overflow"
     elif "heap-buffer-overflow" in ek_low or "buffer-overflow" in ek_low:
         causal_class = "heap_buffer_overflow"
+    elif assertion_expr:
+        causal_class = "assertion_failure"
     elif ek_low.startswith("ubsan:"):
         causal_class = "ubsan"
     else:
@@ -416,6 +453,10 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
         "allocated_thread": allocated_thread,
         "cross_thread_uaf": cross_thread_uaf,
         "leak_bytes": leak_bytes,
+        "assertion_expr": assertion_expr,
+        "assertion_file": assertion_file,
+        "assertion_line": assertion_line,
+        "assertion_func": assertion_func,
         "crash_frames": crash,
         "freed_by": freed,
         "previously_allocated_by": allocated,
@@ -1199,6 +1240,22 @@ class PatchInvestigationAgent:
                 + cycle_note
                 + ast_brief
             )
+        if causal == "assertion_failure":
+            a_expr = str(summary.get("assertion_expr") or "")
+            a_file = str(summary.get("assertion_file") or "")
+            a_line = int(summary.get("assertion_line") or 0)
+            a_func = str(summary.get("assertion_func") or "")
+            return (
+                f"SANITIZER CAUSAL INVARIANT (assertion_failure at {a_file}:{a_line} "
+                f"in `{a_func}`: Assertion `{a_expr}` failed): "
+                "NEVER delete, comment out, weaken, or disable `assert()` (or define NDEBUG) — "
+                "the semantic audit rejects assert-removal patches. Instead inspect BOTH "
+                f"`{a_func}` AND its callers shown in the local context below: identify which "
+                "upstream allocation/helper returned an error sentinel (e.g. `-1` or `NULL` under "
+                "OOM or malformed input) without being checked, and propagate/guard the error "
+                "cleanly BEFORE the violated precondition reaches the assertion.\n"
+                + ast_brief
+            )
         if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
             return (
                 f"SANITIZER CAUSAL INVARIANT ({causal}): inspect BOTH the destination "
@@ -1747,7 +1804,15 @@ def _extract_active_crash_excerpt(
         if m is None:
             continue
         line_start = text.rfind("\n", 0, m.start())
-        excerpt = text[line_start + 1 if line_start >= 0 else 0 :].strip()
+        start_pos = line_start + 1 if line_start >= 0 else 0
+        # Also include an immediately preceding `Assertion '...' failed.` line
+        # so assertion-failure causal analysis sees file:line + expression.
+        if line_start > 0:
+            prev_nl = text.rfind("\n", 0, line_start)
+            prev_line = text[prev_nl + 1 if prev_nl >= 0 else 0 : line_start]
+            if "assertion" in prev_line.lower() and "failed" in prev_line.lower():
+                start_pos = prev_nl + 1 if prev_nl >= 0 else 0
+        excerpt = text[start_pos:].strip()
         if re.search(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+", excerpt):
             return excerpt[:4000]
     return ""
@@ -1825,6 +1890,10 @@ def _build_local_crash_context(
                         )
         except Exception:  # noqa: BLE001 - optional static enrichment
             uaf_priority_frames = []
+    elif causal_cls == "assertion_failure" and crash_proj:
+        uaf_priority_frames.append(("assertion site", crash_proj[0][0], crash_proj[0][1], crash_proj[0][2]))
+        if len(crash_proj) >= 2:
+            uaf_priority_frames.append(("assertion caller", crash_proj[1][0], crash_proj[1][1], crash_proj[1][2]))
     elif causal_cls == "stack_overflow" and len(crash_proj) >= 4:
         fn_seq = [fn for _rel, _ln, fn in crash_proj]
         for start_i in range(min(4, len(fn_seq) - 3)):

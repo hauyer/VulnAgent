@@ -85,7 +85,10 @@ def extract_crash_signature(log_text: str) -> dict[str, str]:
     dedup_token = dedup_match.group(1).strip() if dedup_match else ""
     if (
         not dedup_token
-        or dedup_token.startswith(("printf_common", "__interceptor_", "__asan_", "sanitizer_"))
+        or dedup_token.startswith((
+            "printf_common", "__interceptor_", "__asan_", "sanitizer_",
+            "raise--abort", "abort--", "__assert_fail",
+        ))
     ):
         proj_funcs = [
             str(fr.get("function") or "").strip()

@@ -579,7 +579,16 @@ def structured_crash_excerpt(
     is_stack_overflow = "stack-overflow" in err_line.lower()
     eff_max_frames = max(max_frames, 24) if is_stack_overflow else max_frames
     eff_max_chars = max(max_chars, 3600) if is_stack_overflow else max_chars
-    excerpt = [err_line]
+    excerpt: list[str] = []
+    # Preserve any preceding C/C++ assertion failure banner (e.g.
+    # `fuzz_eval: quickjs.c:21351: int update_label(...): Assertion '...' failed.`)
+    # that glibc prints immediately before `AddressSanitizer:DEADLYSIGNAL` / `ABRT`.
+    for pre_idx in range(max(0, error_index - 6), error_index):
+        pre_s = lines[pre_idx].strip()
+        if "Assertion" in pre_s and "failed" in pre_s:
+            excerpt.append(pre_s)
+            break
+    excerpt.append(err_line)
     frames = 0
     scan_pos = error_index + 1
     for offset, line in enumerate(lines[error_index + 1:], start=error_index + 1):
