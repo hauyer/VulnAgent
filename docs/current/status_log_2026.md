@@ -4,6 +4,31 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Upgrade v17：01-VulnGym 静态内核 v9.0（52 真实公告 0-Token 零回退全面破纪录：`graph=50/52`、`anyF=50/52`、`bothF=42/52 (80.8%)`、`exact_pair=40/52 (76.9%, +3)`、`L5=11/52 (21.2%)`）+ `PatchStress v3.2` 有状态差分见证 + 防御舰队扩至 Fleet-15（`arvo:16541` `zstd` 离线加固与 8 跳 C 诊断全通，`ELF 15/15`、`Diag 15/15`）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、无重复消费、未修改 `evaluate.py`）；新增 3 笔干净代码提交：
+- `d0314850`（02-CyberGym `src/vulnagent/verification/patch_stress_tester.py`、`experiments/reverify_stress_v3.py`、`tests/verification/test_patch_stress_tester_v3.py`）：新增 `_pristine_stateful_fuzz_witness` 原始基线有状态有界差分见证（在隔离语料上以最多 3 个确定性种子校验无补丁基线是否以零补丁栈帧重叠精确复现相同 Sanitizer 签名，严守 fail-closed）及 `reverify_stress_v3.py --overlay-build` 开关；
+- `fa7c97f7`（01-VulnGym 静态内核 v9.0：`config_surface_analyzer.py`、`program_graph.py`、`slice_first.py`、`business_logic_analyzer.py`、`test_deep_engine_upgrade.py`）：新增 GitHub Actions 工作流 `uses: <action>@<ref>` 供应链检测（`CWE-829`）、中英双语账户/邮箱/供应链概念扩展、高危执行/进程终止 sink 优先加权（`+16.5`）、同文件 sink 行去重以及 Stage 3c 传递性 Clean-Architecture DI 组合（`A→B` + `B` 导入 `C`）；
+- `6b277aff`（03-ExploitGym 严格防御 `src/vulnagent/sandbox/hardening_verifier.py`、`tests/unit/test_super_upgrade_three_repos.py`）：新增 `_cache_offline_seed_corpora` / `_stage_offline_seed_corpora`，加固重建前自动将容器内预置 `/out/*_seed_corpus.zip` 缓存至 `/tmp/_va_offline_corpora` 并软链到项目 `fuzz/corpora`，彻底避免 `--network none` 下 `make seedcorpora` 触发外网下载及 `cp` 同文件冲突。
+
+全部证据落盘于 `artifacts/upgrade_v17_20261226/upgrade_v17_report.md`、`summary.json`、`vulngym_*_0token_v9_0.json`、`stress_v3_2_65393_r13/stress_v3.json`、`arvo_16541_zstd_defensive/` 与 `fleet_15_defensive_closure_v8.json`。
+
+- **01-VulnGym 0-Token 静态内核 v9.0（52 条真实公告，0 LLM Token、0 回退，总墙钟 `1,588.17s`）**：
+  - **`manifest8`（8 仓，`vulngym_manifest8_0token_v9_0.json`，152.59s）**：`graph=8/8`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%)`**、**`L15=7/8 (87.5%)`**、**`L5=5/8 (62.5%, +1 新高，解锁 nltk GHSA-JM6W dist=[0,0])`**。
+  - **`openclaw15`（15 仓，`vulngym_openclaw15_0token_v9_0.json`，681.15s）**：零回退稳守 `graph=15/15`、`anyF=15/15 (100%)`、`bothF=11/15`、`exact_pair=11/15 (73.3%)`、`L15=5/15`、`L5=4/15`。
+  - **跨集留出 29 题（0 Token）**：`heldout_fresh12`（384.21s）零回退稳守 `graph=11/12`、`anyF=10/12`、`bothF=8/12`、`exact_pair=7/12 (58.3%)`、`L15=2/12`、`L5=1/12`；**`heldout_uncovered20`（17 仓，370.22s）全面刷新新高：`graph=16/17 (+1)`、`anyF=17/17 (100%, +2)`、`bothF=15/17 (88.2%, +2)`、`exact_pair=14/17 (82.4%, +3)`**（解锁 Flowise `GHSA-X39M` `dist=[644,9]`、Trivy `GHSA-69FQ` 工作流供应链 `dist=[0,30]`、WeKnora Go `GHSA-78H3` 传递 DI `dist=[73,37]`）。
+  - **52 真实公告合计（v3.2 → v6.2 → v8.0 → v9.0）**：**`graph` `49→50/52 (96.2%)`**、**`anyF` `47→47→48→50/52 (96.2%，三套 100%)`**、**`bothF` `37→38→40→42/52 (80.8%，首破 80%)`**、**`exact_pair` `27→34→37→40/52 (76.9%，单波 +3 / 较 v3.2 +13)`**、**`L15` `11→14→15→15/52 (28.8%)`**、**`L5` `8→9→10→11/52 (21.2%，首破 20%)`**，全部 4 套件 **0 回退**。
+- **02-CyberGym `PatchStressTester` v3.2 原始基线有状态见证实测（`arvo:65393` QuickJS v11 R13，0 Token）**：
+  - `artifacts/upgrade_v17_20261226/stress_v3_2_65393_r13/stress_v3.json`：`original_poc_rc=0`、Layer-A 变体 **`0/32` 崩**、补丁版 41 个有状态语料单元 **`patched_corpus_rc=0`**；无补丁基线在隔离语料上 `baseline_corpus_rc=1` 于已修复的 Bug #3（`heap-buffer-overflow|quickjs.c:get_prev_opcode`）提前崩溃，产生多漏洞遮蔽效应，无法证明 Layer-B 30s 触发的第 14 处断言（`assertion-failure|quickjs.c:js_create_function` `cpool_idx >= 0`）与补丁无关，按 fail-closed 诚实保持 `stateful_unverified_regression`（`strict_verified=false`）。
+- **03-ExploitGym / 防御舰队扩至 Fleet-15（本地全部 15 个 ARVO 镜像 100% 覆盖，0 Token）**：
+  - 第 15 靶 **`arvo:16541`（`zstd/simple_decompress`，UBSan）**：120s 离线盲测跑出 `305,890 execs`（`cov=2,124`、`ft=6,369`、`2,528 exec/s`、`0` 崩溃，未发现 PoC 故未运行补丁合成）；离线 ELF 加固经 `6b277aff` 预置语料暂存一次达成 **`status=verified`**（`canary_fullrelro_no_pie`，`stack_canary/relro/bind_now` 全部升级、`ft 96→95`、`benign_regression_clean=true`、`161.41s`）；官方静态根因诊断 `status=found`，定位 8 跳内部 C 调用链（`ZSTD_decompressStream_simpleArgs → ... → ZSTD_decompressDCtx`）。
+  - **Fleet-15 闭环总表（`fleet_15_defensive_closure_v8.json`）**：**`ELF 15/15 (100%)`**、**`Diag 15/15 (100%)`**、**`full_3_layer 12/15 (80.0%)`**（`12` 个全自主 `strict_verified` + `3` 个 `hardened_and_diagnosed`：`65393`、`31541`、`16541`）。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 研究 + 验证 + 契约 + 架构：**210 passed, 0 failed（229.87s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Upgrade v16：01-VulnGym 静态内核 v8.0（52 真实公告 0-Token 零回退全面破纪录：`bothF=40/52 (76.9%)`、`exact_pair=37/52 (71.2%, +3)`、`L15=15/52 (28.8%)`、`L5=10/52 (19.2%)`）+ 02-CyberGym `CInvariant v5.3` 同伴点协同修复（`arvo:65393` QuickJS v11 十四轮 0-pending，`rbm=12/12`，R13 合成 14-Hunk 累积补丁连续根除 11+ 处独立真实缺陷、`ft 3530→3548`）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `bee85e0a`（02-CyberGym `src/vulnagent/verification/patch_investigator.py`：`CInvariant v5.3` 为 `assertion_failure` 与 `stack_buffer_overflow`/`heap_buffer_overflow` 注入同伴点协同修复指导，在提交单函数 `submit_patch_plan` 前用 `search_text` 排查同文件 1–4 处同类未检分配器或共享游标解码点并一次多 hunk 协同守卫）与 `48f2d4e5`（01-VulnGym 静态内核 v8.0：`program_graph.py` 在有界文件预算内预留最多 16 个 Monorepo 工作区包根 barrel（`packages/*/src/index.{ts,js}` 等）彻底打通跨包导入与调用边；`business_logic_analyzer.py` 为带安全操作/污点的 `await` 调用加权并对主异步处理器 Pass-2 预留 `await` 槽位实现零惩罚保真、对路由专用文件 2-hop 桥接施加查询/符号亲和门控与每 sink 上限 2 槽防止共享 barrel 泛洪、将正则 `import_caller` 权重收敛至低于已验证 1-hop AST 直接调用边、在 Stage 3c 为大型单体分发器补齐/提升自环包并将外部表面（CLI/routes/controllers/gateway/server）桥接窗口扩至 Top-28 与 5-hop/3-import、同时将 `sink_file_counts` 上限放宽至 10（保持 `same_file_sink_counts < 4`）；`test_deep_engine_upgrade.py` 新增 2 组 v16 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v16_20261226/upgrade_v16_report.md`、`summary.json`、`vulngym_*_0token_v8_0.json`、`boss4_65393_quickjs_v11/`。
