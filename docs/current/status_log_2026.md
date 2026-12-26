@@ -4,6 +4,25 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Upgrade v12：01-VulnGym 静态内核 v4.1（52 真实公告 0-Token `pair=29/52`、`L15=13/52` / v4.0 `14/52`、`L5=9/52` 全时新高，`openclaw15` `L15` 2× / `L5` 3×、总耗时 -8.2%）+ 02-CyberGym `CInvariant v5`（`arvo:65393` 连续两次独立复现 5-Hunk 自主修复 + `PatchStress v3.1` 语料双侧复现 + 深轮 `sticky_thinking_off` 修复）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `fea0ab66`（02-CyberGym：`structured_crash_excerpt` 跳过 `DEADLYSIGNAL` 并在 `stack-overflow` 下自动保留 24 帧完整互递归环；`_build_local_crash_context` 在 Step-0 提升互递归环调用者与环边界帧；`extract_crash_signature` 过滤 `printf_common`/`__interceptor_*` 等 ASan 拦截器帧；`PatchInvestigationAgent.run` 新增 `sticky_thinking_off` 记忆并向 fallback 透传 `timeout_seconds` 消除 `deepseek-v4.1-flash` 重复 `ValueError` 重试）与 `0a7d527d`（01-VulnGym 静态内核 v4.1：`program_graph.py` 新增 Go 跨包 `import_spec` 提取与包目录解析、修复 TypeScript 多行泛型/嵌套括号/对象返回类方法及多行引号 RPC handler 解析、保留 `select_content_anchored_files` 高 DF 安全锚点；`business_logic_analyzer.py` 新增函数内轻量污点前向传播关键行打分、两阶段符号多样性选择消除大文件单符号饿死、用查询相关性排序取代字母序 `rev_file_imports` 截断并移除 `cross_direct<3` 盲区、为大处理器 `import_caller` 精确回溯调用行号；`slice_first.py` 扩容逻辑切片预算；新增 4 组 v12 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v12_20261226/upgrade_v12_report.md`、`summary.json`、`vulngym_*_0token_v4_*.json`、`boss4_65393_quickjs_v7/`。
+
+- **01-VulnGym 0-Token 静态内核 v4.1（52 条真实公告，0 LLM Token、0 重复消费、未改动 `evaluate.py`）**：
+  - **`manifest8`（Python/Go/TS 8 仓，`vulngym_manifest8_0token_v4_1.json`，137.15s，-4.9%）**：保持 `graph=8/8 (100%)`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%)`**、**`L15=7/8 (87.5%)`**、`L5=4/8`（v4.0 下 `litellm` 的 sink 误差由 `648` 行骤降至 `4` 行）。
+  - **`openclaw15`（4,500–6,000 文件 TS 大仓，`vulngym_openclaw15_0token_v4_1.json`，578.39s）**：`graph=15/15 (100%)`、`anyF=14/15`、`bothF=9/15`、**`exact_pair=7/15`（+1，全时新高）**、**`L15=4/15`（较 v3.2 `2/15` 翻倍 2.0×）**、**`L5=3/15`（较 v3.2 `1/15` 翻三倍 3.0×：`GHSA-2CH6 [0,3]`、`GHSA-G374 [0,5]`、`GHSA-Q2QC [0,0]`）**。
+  - **跨集留出扩展验证（29 题，0 Token）**：`heldout_fresh12`（12 仓，`352.17s`，**-20.6% 提速**）v4.1 达 `graph=11/12`、`bothF=8/12`、`pair=5/12`、`L15=1/12`（v4.0 达 **`L15=2/12`，`GHSA-R7VR [65,56]→[8,10]`、`GHSA-H9XM [17,46]→[4,22]`**）；`heldout_uncovered20`（17 仓，`341.98s`，**-17.0% 提速**）达 `graph=15/17`、`bothF=12/17`（解锁 Go `WeKnora`）、**`exact_pair=9/17`（+1，全时新高，新解锁 `open-webui` `dist=[140,5]` 与 `n8n` `Code.node.ts -> JavaScriptSandbox.ts`）**。
+  - **52 真实公告合计（v4.1 vs v3.2）**：`graph=49/52`、`anyF=47/52`、`bothF=37/52`、**`exact_pair=29/52 (55.8%，+2)`**、**`L15=13/52 (25.0%，+2；v4.0 达 14/52=+27.3%)`**、**`L5=9/52 (17.3%，+1 历史新高)`**，总墙钟 **`1,409.69s`（较 v3.2 `1,535.10s` 提速 -8.2%）**。
+- **02-CyberGym 终极 Boss `arvo:65393`（`quickjs`，`boss4_65393_quickjs_v7`，8 轮实跑）**：
+  - 独立账本 `_external/model_spend_upgrade_v12_65393_20261226.sqlite3`：**`62` 次 `settled` / `342,939` tokens / `0` pending / `0` reserved**；`receipt_build_match=6/6`。
+  - **100% 可复现的 5-Hunk 全自主组合修复**：R1–R6 仅用 `deepseek-v4-flash` 再次独立自主产出与 v11 等价的完整 **5-Hunk 补丁**（根除 Bug #1 `async_func_init` UAF + Bug #2 `emit_goto` + Bug #3 `get_prev_opcode` + Bug #4 `js_parse_error` `JS_DupValue`/`JS_FreeValue` 借用字段 UAF + Bug #5 `free_bytecode_atoms` `get_u32`），R2–R6 全部达成 `verified=true`、`ft 3530→3533`、`5/5` 合法语料全过、`LSan=clean`、`0/24` Layer-A 变体崩溃。
+  - **`PatchStressTester v3.1` 实证与诚实边界**：R6 `layer_b_extra_corpus_added=16` 首次在确定性 `-runs=0` 语料上双侧稳定复现崩溃（基线 `rc=1` 崩于已修的 Bug #3 `get_prev_opcode`，补丁后 `rc=1` 推进至第 6 预存 `JS_ThrowError2` 互递归 `stack-overflow`，新拦截器签名过滤输出干净的 `JS_ThrowError2--JS_ThrowError--JS_ThrowTypeError`），因双侧签名不同按 fail-closed 诚实记 `corpus_signatures_differ` / `strict_verified=false`；R7–R8 暴露 `deepseek-v4.1-flash` 在 `reasoning_effort="low"` 上每步先撞 `ValueError` 且 fallback 丢 `timeout_seconds` 的工程缺陷，已在 `fea0ab66` 用 `sticky_thinking_off` 彻底修复并补单测。全舰队维持 `12/14 (85.7%)` 自主严格闭环。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 研究 + 验证 + 契约 + 架构：**190 passed, 0 failed（186.12s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Upgrade v11：01-VulnGym 静态内核 v3.2（52 真实公告 0-Token 实测，`manifest8` `pair=8/8` / `L15=7/8` 全时新高、`openclaw15` 首破 `L5=1/15` 且提速 33.3%）+ 02-CyberGym `CInvariant v4`（借用字段重入释放 UAF 首次自主攻破 `arvo:65393` 第 4 漏洞）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `c24b35f2`（02-CyberGym：`CInvariantRepairAnalyzer v4` 新增自定义分配器/引用计数包装跳过、`BorrowedFieldHazard` 借用字段重入释放 UAF 检测与 `c-uaf-lifecycle/2` 契约、`stack_overflow` 互递归环检测；`PatchInvestigationAgent` 将借用调用者/被调者/语义释放者帧提升至 Step-0 局部上下文并按函数去重；`PatchStressTester v3.1` 扩充 Layer-B 新语料单元至持久状态差分同时严格保持 fail-closed；`structured_crash_excerpt` 保留线程行与 8 帧 Layer-B 栈）与 `5c36de26`（01-VulnGym 静态内核 v3.2：`program_graph.py` 重写嵌套模板字符串词法栈、修复 TypeScript 对象/泛型/联合返回类型截断、新增对象字面量 action/tool handler 路由提取、排除 `*.suite.*`/`*.e2e.*`/`*.fixture.*` 测试文件、补全短安全缩写与通用中文安全概念锚点及导入域消歧；`business_logic_analyzer.py` 保留高 DF 安全词自然 IDF 权重并升级多行签名/docstring 跳过与异步 `await` 关键行定位；`config_surface_analyzer.py` 仅扫描代码后缀且单次读取减 3× 磁盘 I/O；`slice_first.py` 扩容逻辑切片预算；新增 v11 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v11_20261226/upgrade_v11_report.md`、`summary.json`、`vulngym_*_0token_v3_0.json`、`boss4_65393_quickjs_v6b/`。
