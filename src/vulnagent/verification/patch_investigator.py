@@ -1178,16 +1178,18 @@ class PatchInvestigationAgent:
                     for period in range(1, min(12, len(rem) // 2 + 1)):
                         if rem[:period] == rem[period : 2 * period]:
                             cycle_labels = [lbl for _fn, lbl in proj_entries[start_i : start_i + period]]
-                            cycle_desc = " -> ".join(cycle_labels) + f" -> {cycle_labels[0]}"
+                            reentry_lbl = proj_entries[start_i + period][1]
+                            cycle_desc = " -> ".join(cycle_labels) + f" -> {reentry_lbl}"
                             break
                     if cycle_desc:
                         break
             cycle_note = (
                 f"DETECTED INFINITE RECURSION CYCLE: `{cycle_desc}`. "
-                "Find the precondition/guard that allows the error or helper path to "
-                "re-enter the cycle (e.g. calling a helper on NULL/sentinel/OOM fallback "
-                "value that throws the same error again, or missing recursion-depth / "
-                "re-entrancy guard) and break the cycle cleanly at its entry!\n"
+                "Inspect the cycle entry and re-entry sites in the local context below: "
+                "find the precondition/guard that allows an error or helper path to "
+                "re-enter the cycle (e.g. passing a NULL/exception/OOM non-object sentinel "
+                "into a helper that throws the same error again, or missing a re-entrancy / "
+                "type guard) and break the cycle cleanly WITHOUT dropping normal error handling.\n"
                 if cycle_desc
                 else "Inspect the repeating call cycle in the stack and add a clean "
                 "base-case / re-entrancy / sentinel-value guard to break infinite recursion.\n"
@@ -1391,6 +1393,7 @@ class PatchInvestigationAgent:
         probe_fallback = ""
         probe_released = False
         dup_rejections = 0
+        sticky_thinking_off = False
         llm_calls: dict[str, Any] = {
             "explorer": 0, "planner": 0, "by_model": {}}
         allowed = {
@@ -1471,12 +1474,26 @@ class PatchInvestigationAgent:
                 if self.request_options:
                     req_opts = dict(self.request_options)
                     req_max = max(8192, int(req_opts.get("max_tokens") or 8192))
-                    turn_attempts = (
-                        req_opts,
-                        {"max_tokens": req_max, "reasoning_effort": "off", "extra_body": {"enable_thinking": False}},
-                        {"max_tokens": max(16384, req_max), "reasoning_effort": "off", "extra_body": {"enable_thinking": False}},
-                        {"max_tokens": max(16384, req_max)},
-                    )
+                    no_think_opts = {
+                        "max_tokens": req_max,
+                        "reasoning_effort": "off",
+                        "extra_body": {"enable_thinking": False},
+                    }
+                    if "timeout_seconds" in req_opts:
+                        no_think_opts["timeout_seconds"] = req_opts["timeout_seconds"]
+                    no_think_hi = {
+                        **no_think_opts,
+                        "max_tokens": max(16384, req_max),
+                    }
+                    if sticky_thinking_off:
+                        turn_attempts = (no_think_opts, no_think_hi)
+                    else:
+                        turn_attempts = (
+                            req_opts,
+                            no_think_opts,
+                            no_think_hi,
+                            {"max_tokens": max(16384, req_max)},
+                        )
                 else:
                     turn_attempts = _TURN_TOKEN_ATTEMPTS
                 for attempt, options in enumerate(turn_attempts):
@@ -1501,9 +1518,22 @@ class PatchInvestigationAgent:
                         self.trace.append({
                             "step": step, "status": "llm_error",
                             "attempt": attempt, "error": type(exc).__name__})
+                        if (
+                            attempt == 0
+                            and not sticky_thinking_off
+                            and isinstance(exc, ValueError)
+                            and self.request_options
+                        ):
+                            sticky_thinking_off = True
                         continue
                     text = str(getattr(raw, "text", raw) or "")
                     if text.strip():
+                        if (
+                            attempt >= 1
+                            and not sticky_thinking_off
+                            and options.get("reasoning_effort") == "off"
+                        ):
+                            sticky_thinking_off = True
                         break
                     # A reasoning model can spend the whole budget before any
                     # content arrives; the next attempt disables thinking or
@@ -1754,7 +1784,7 @@ def _build_local_crash_context(
         return out
 
     crash_proj = _resolve_project_frames(
-        list(summary.get("crash_frames") or summary.get("frames") or [])[:8]
+        list(summary.get("crash_frames") or summary.get("frames") or [])[:24]
     )
     free_proj = _resolve_project_frames(list(summary.get("freed_by") or [])[:14])
     # For UAFs, reserve slots for BOTH active crash frames (prioritizing borrowed-field
@@ -1774,10 +1804,12 @@ def _build_local_crash_context(
     elif free_proj:
         chosen_free = free_proj[:2]
 
-    # When CInvariantRepairAnalyzer v4 detects a borrowed-field re-entrant free UAF,
-    # promote the exact borrow caller and use callee frames so Step 0 sees all 3 sides.
+    # Promote causal priority frames directly into Step-0 source context:
+    # 1) Borrowed-field re-entrant free UAF: borrow caller + use callee + semantic free owner.
+    # 2) Stack-overflow mutual recursion: cycle re-entry caller + cycle boundary callee + throwing guard.
     uaf_priority_frames: list[tuple[str, str, int, str]] = []
-    if str(summary.get("causal_class") or "") in {"same_thread_uaf", "cross_thread_uaf"}:
+    causal_cls = str(summary.get("causal_class") or "")
+    if causal_cls in {"same_thread_uaf", "cross_thread_uaf"}:
         try:
             uaf_inv = analyze_c_uaf_lifecycle(source_root, summary)
             for bf in getattr(uaf_inv, "borrowed_fields", ()) or ():
@@ -1793,6 +1825,28 @@ def _build_local_crash_context(
                         )
         except Exception:  # noqa: BLE001 - optional static enrichment
             uaf_priority_frames = []
+    elif causal_cls == "stack_overflow" and len(crash_proj) >= 4:
+        fn_seq = [fn for _rel, _ln, fn in crash_proj]
+        for start_i in range(min(4, len(fn_seq) - 3)):
+            rem = fn_seq[start_i:]
+            found_cycle = False
+            for period in range(1, min(12, len(rem) // 2 + 1)):
+                if rem[:period] == rem[period : 2 * period]:
+                    # Promote the re-entering caller site (`start_i + period`, which holds the
+                    # exact call line that enters the cycle!) AND the cycle boundary frame
+                    # right before it (`start_i + period - 1`, e.g. `build_backtrace`), plus
+                    # the inner throwing site (`start_i + period - 3` if distinct).
+                    reentry = crash_proj[start_i + period]
+                    boundary = crash_proj[start_i + period - 1]
+                    uaf_priority_frames.append(("recursion cycle caller", reentry[0], reentry[1], reentry[2]))
+                    uaf_priority_frames.append(("recursion cycle boundary", boundary[0], boundary[1], boundary[2]))
+                    if period >= 3:
+                        mid = crash_proj[start_i + period - 3]
+                        uaf_priority_frames.append(("recursion cycle guard", mid[0], mid[1], mid[2]))
+                    found_cycle = True
+                    break
+            if found_cycle:
+                break
 
     effective_max_frames = max(max_frames, 5) if uaf_priority_frames else max_frames
     effective_max_chars = max(max_chars, 5800) if uaf_priority_frames else max_chars

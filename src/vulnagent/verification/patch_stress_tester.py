@@ -83,6 +83,20 @@ def extract_crash_signature(log_text: str) -> dict[str, str]:
             str(crash_frames[0].get("file") or "").replace("\\", "/"))
     dedup_match = _DEDUP_TOKEN_RE.search(text)
     dedup_token = dedup_match.group(1).strip() if dedup_match else ""
+    if (
+        not dedup_token
+        or dedup_token.startswith(("printf_common", "__interceptor_", "__asan_", "sanitizer_"))
+    ):
+        proj_funcs = [
+            str(fr.get("function") or "").strip()
+            for fr in crash_frames
+            if str(fr.get("file") or "")
+            and "llvm-project" not in str(fr.get("file") or "")
+            and "asan" not in str(fr.get("file") or "").lower()
+            and str(fr.get("function") or "").strip()
+        ]
+        if proj_funcs:
+            dedup_token = "--".join(proj_funcs[:3])
     if not error_kind and not top_func and not dedup_token:
         return {}
     canonical = f"{error_kind}|{top_file}:{top_func}|{dedup_token}"

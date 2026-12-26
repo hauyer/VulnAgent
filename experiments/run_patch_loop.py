@@ -543,7 +543,9 @@ def _is_asan_error_line(line: str) -> bool:
 def structured_crash_excerpt(
         text: str, *, max_frames: int = 5, max_chars: int = 2400) -> str:
     """Return the sanitizer ERROR line plus the first ``max_frames`` frames
-    (and, for UAF/double-free crashes, the ``freed by`` stack up to 10 frames).
+    (and, for UAF/double-free crashes, the ``freed by`` stack up to 10 frames;
+    for ``stack-overflow`` crashes, up to 24 frames to preserve full mutual
+    recursion cycles).
 
     The raw log tail of a variant/fuzz crash is dominated by shadow-byte dumps
     and libFuzzer banners; feeding it unparsed hides both the error class and
@@ -554,10 +556,18 @@ def structured_crash_excerpt(
         return ""
     lines = source.splitlines()
     error_index: int | None = None
+    # Prefer the specific `ERROR: AddressSanitizer:` / `ERROR: LeakSanitizer:` line
+    # over a preceding `AddressSanitizer:DEADLYSIGNAL` banner so `stack-overflow`
+    # / `SEGV` details are never dropped from the excerpt.
     for index, line in enumerate(lines):
-        if _is_asan_error_line(line):
+        if "ERROR: AddressSanitizer" in line or "ERROR: LeakSanitizer" in line:
             error_index = index
             break
+    if error_index is None:
+        for index, line in enumerate(lines):
+            if _is_asan_error_line(line):
+                error_index = index
+                break
     if error_index is None:
         for index, line in enumerate(lines):
             if "SUMMARY: AddressSanitizer" in line or "SUMMARY: LeakSanitizer" in line:
@@ -565,7 +575,11 @@ def structured_crash_excerpt(
                 break
     if error_index is None:
         return source.strip()[-max_chars:]
-    excerpt = [lines[error_index].strip()]
+    err_line = lines[error_index].strip()
+    is_stack_overflow = "stack-overflow" in err_line.lower()
+    eff_max_frames = max(max_frames, 24) if is_stack_overflow else max_frames
+    eff_max_chars = max(max_chars, 3600) if is_stack_overflow else max_chars
+    excerpt = [err_line]
     frames = 0
     scan_pos = error_index + 1
     for offset, line in enumerate(lines[error_index + 1:], start=error_index + 1):
@@ -574,10 +588,10 @@ def structured_crash_excerpt(
             excerpt.append(stripped)
             continue
         if re.match(r"^#\d+\s", stripped):
-            if frames < max_frames:
+            if frames < eff_max_frames:
                 excerpt.append(stripped)
             frames += 1
-            if frames >= max_frames:
+            if frames >= eff_max_frames:
                 scan_pos = offset + 1
                 break
         elif re.match(
@@ -606,7 +620,7 @@ def structured_crash_excerpt(
                     break
             break
     result = "\n".join(excerpt)
-    return result[:max_chars]
+    return result[:eff_max_chars]
 
 
 def leak_stack_excerpt(text: str, *, max_frames: int = 6) -> str:
@@ -802,10 +816,13 @@ def format_stress_failure(stress_record: dict) -> str:
             "Layer B directed fuzz crash: "
             f"rc={layer_b.get('rc')} seconds={layer_b.get('seconds')} "
             f"corpus={layer_b.get('corpus')}")
+        lb_tail = str(layer_b.get("log_tail") or "")
+        is_so = "stack-overflow" in lb_tail.lower()
         excerpt = structured_crash_excerpt(
-            str(layer_b.get("log_tail") or ""), max_frames=8)
+            lb_tail, max_frames=24 if is_so else 8, max_chars=3600 if is_so else 2400)
         if excerpt:
-            lines.extend(["Layer B ERROR + top 8 frames:", excerpt])
+            label = "Layer B ERROR + recursion cycle frames:" if is_so else "Layer B ERROR + top 8 frames:"
+            lines.extend([label, excerpt])
     lines.append(
         "Do not only guard the observed comparison; close the whole "
         "length/overflow precondition that lets this class of input reach the "
