@@ -1227,13 +1227,20 @@ class PatchInvestigationAgent:
             cycle_note = (
                 f"DETECTED INFINITE RECURSION CYCLE: `{cycle_desc}`. "
                 "Inspect the cycle entry and re-entry sites in the local context below: "
-                "find the precondition/guard that allows an error or helper path to "
-                "re-enter the cycle (e.g. passing a NULL/exception/OOM non-object sentinel "
-                "into a helper that throws the same error again, or missing a re-entrancy / "
-                "type guard) and break the cycle cleanly WITHOUT dropping normal error handling.\n"
+                "FIRST check the exact precondition/sentinel that triggers re-entry "
+                "(e.g. passing a NULL, exception, or non-object value under OOM into a helper "
+                "that unconditionally throws the same error again — adding a type/validity guard "
+                "like `if (!is_valid_object(...)) return;` breaks the cycle cleanly with ZERO new state). "
+                "If a re-entrancy/depth guard flag is needed: NEVER reference an undeclared struct "
+                "member (e.g. `rt->new_flag`) unless you ALSO declare that field inside the `struct` "
+                "definition in the same `edits` list; prefer an existing runtime flag or a bounded "
+                "function-local guard, and ALWAYS reset/decrement it on EVERY exit path (including "
+                "early returns and `goto` labels) WITHOUT dropping normal error handling.\n"
                 if cycle_desc
                 else "Inspect the repeating call cycle in the stack and add a clean "
-                "base-case / re-entrancy / sentinel-value guard to break infinite recursion.\n"
+                "precondition / base-case / compile-safe re-entrancy guard (never invent "
+                "undeclared struct fields without editing the struct definition) to break "
+                "infinite recursion.\n"
             )
             return (
                 "SANITIZER CAUSAL INVARIANT (stack_overflow / infinite recursion): "

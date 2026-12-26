@@ -1085,6 +1085,74 @@ def prepare_behavior_receipt(
     return record, patched_sha
 
 
+def extract_compiler_errors(
+    compile_log_path: str | Path,
+    *,
+    max_lines: int = 8,
+    max_chars: int = 900,
+) -> str:
+    """Extract concise C/C++ compiler error lines from a failed build log."""
+    path = Path(compile_log_path)
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    picked: list[str] = []
+    err_re = re.compile(r"(?:\berror:|\bfatal error:|undefined reference to\b)", re.IGNORECASE)
+    for idx, line in enumerate(lines):
+        if err_re.search(line):
+            picked.append(line.strip())
+            if idx + 1 < len(lines) and len(picked) < max_lines:
+                nxt = lines[idx + 1].rstrip()
+                if nxt.strip() and not err_re.search(nxt) and len(nxt) <= 140:
+                    picked.append(nxt.strip())
+            if len(picked) >= max_lines:
+                break
+    return "\n".join(picked)[:max_chars]
+
+
+def merge_incremental_stress_feedback(
+    prior_observation: str,
+    base: Mapping[str, object] | None,
+    *,
+    is_deep_round: bool = False,
+) -> str:
+    """Ensure an active ``stress_variant_repair`` base retains its live Sanitizer stack.
+
+    If a subsequent round fails to compile or returns ``no_diff``, the round's
+    transient feedback would otherwise drop the active Stress Sanitizer stack
+    and cause ``PatchInvestigationAgent`` to revert to the already-solved
+    Round-0 PoC crash. Preserving ``base['stress_feedback']`` keeps the active
+    crash pivot locked onto the real remaining bug.
+    """
+    obs = str(prior_observation or "")
+    if not isinstance(base, Mapping) or base.get("kind") != "stress_variant_repair":
+        return obs
+    saved_stress = str(base.get("stress_feedback") or "").strip()
+    if not saved_stress:
+        return obs
+    has_live_stack = bool(
+        re.search(
+            r"(?:==\d+==ERROR:|ERROR:\s*(?:Address|Leak|UndefinedBehavior|Memory|Thread)Sanitizer|"
+            r"AddressSanitizer:|LeakSanitizer:)",
+            obs,
+        )
+        and re.search(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+", obs)
+    )
+    if has_live_stack:
+        return obs
+    limit = 3000 if is_deep_round else 6000
+    prefix_budget = max(800, limit - min(len(saved_stress), 2400) - 80)
+    merged = (
+        obs[:prefix_budget].rstrip()
+        + "\n\n[ACTIVE STRESS CRASH ON INCREMENTAL BASE (MUST FIX)]\n"
+        + saved_stress
+    ).strip()
+    return merged[:limit]
+
+
 def should_fallback_from_planner(
     *,
     is_deep_round: bool,
@@ -1587,6 +1655,11 @@ async def main_async(args: argparse.Namespace) -> int:
                 else:
                     round_prior_observation = (
                         inc_note + round_prior_observation)[:6000]
+                round_prior_observation = merge_incremental_stress_feedback(
+                    round_prior_observation,
+                    round_incremental_base,
+                    is_deep_round=is_deep_round,
+                )
             request_options: dict[str, object] | None = None
             compact_context = False
             if is_deep_round:
@@ -2077,6 +2150,7 @@ async def main_async(args: argparse.Namespace) -> int:
                             "ft_baseline": outcome.ft_baseline,
                             "ft_fixed": outcome.ft_fixed,
                             "patch_sha256": patch_sha,
+                            "stress_feedback": format_stress_failure(stress_record),
                         }
                         record["incremental_best_retained"] = True
                         record["incremental_kind"] = "stress_variant_repair"
@@ -2230,6 +2304,17 @@ async def main_async(args: argparse.Namespace) -> int:
         feedback = feedback_for(
             best_outcome, patch_diff=best_anchored,
             ownership_map=leak_ownership_map)
+        if not best_outcome.applied:
+            _best_round_dir = out_root / f"round-{round_index}"
+            _comp_err = extract_compiler_errors(_best_round_dir / "warm_compile.log")
+            if not _comp_err:
+                _comp_err = extract_compiler_errors(_best_round_dir / "compile.log")
+            if _comp_err:
+                feedback = (
+                    "[COMPILER ERROR ON PREVIOUS EDIT — FIX THIS BEFORE SUBMITTING]\n"
+                    f"{_comp_err}\n\n"
+                    + feedback
+                )
         if best_stress is not None and not best_stress_clean:
             feedback = format_stress_failure(best_stress) + "\n" + feedback
         if best_outcome.patched_build_sha256 and (
