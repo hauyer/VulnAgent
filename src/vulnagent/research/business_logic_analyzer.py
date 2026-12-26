@@ -92,6 +92,11 @@ _EXEC_SECURITY_CALL_RE = re.compile(
     r"timingSafeEqual|createHmac|decode\w*|sign\w*|query\s*\(|render\s*\(|compile\s*\()",
     re.IGNORECASE,
 )
+_HIGH_SEV_EXEC_RE = re.compile(
+    r"\b(?:os\._exit\s*\(|sys\.exit\s*\(|subprocess\.(?:Popen|run|call|check_output|check_call)\s*\(|"
+    r"execFile(?:Sync)?\s*\(|spawn(?:Sync)?\s*\(|eval\s*\(|runInNewContext\s*\(|createScript\s*\()",
+    re.IGNORECASE,
+)
 _TAINT_ASSIGN_RE = re.compile(
     r"^\s*(?:const|let|var)?\s*([A-Za-z_$][A-Za-z0-9_$]{1,32})\s*(?::?=)\s*(.+)$"
 )
@@ -526,6 +531,8 @@ class BusinessLogicSliceAnalyzer:
             has_exec_call = bool(_EXEC_SECURITY_CALL_RE.search(raw_line))
             if has_exec_call:
                 score += 2.6
+                if _HIGH_SEV_EXEC_RE.search(raw_line):
+                    score += 16.5
                 if (dec_hits or line_uses_taint) and re.search(
                     r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", raw_line
                 ):
@@ -1855,6 +1862,7 @@ class BusinessLogicSliceAnalyzer:
                         continue
 
         bridge_cands.sort(key=lambda item: (item[0], -item[1], item[2], item[3]))
+        emitted_mitm_call_edges: list[tuple[str, str, SymbolNode, int, float]] = []
         for _pri, sc_b, ep_f, co_f, ep_node, ep_ln, co_node, co_ln, bpath, bkind, br_spec in bridge_cands:
             if (ep_f, co_f) in existing_file_pairs:
                 continue
@@ -1897,10 +1905,59 @@ class BusinessLogicSliceAnalyzer:
                 ok = False
             if ok:
                 existing_file_pairs.add((ep_f, co_f))
+                if bkind == "mitm_call" and ep_node is not None:
+                    emitted_mitm_call_edges.append((ep_f, co_f, ep_node, ep_ln, sc_b))
                 if bkind == "mitm_import":
                     mitm_import_emitted += 1
                 bridge_emitted += 1
                 if bridge_emitted >= 8:
+                    break
+
+        # Transitive Clean-Architecture / DI layer composition: if Stage 3c proved
+        # `A -> B` (`mitm_call`) from an external handler/controller/CLI surface `A`,
+        # and `B` imports a top-5 sink file `C` within 2 module hops (e.g. Go
+        # `handler -> service -> client` across an interface package), emit `A -> C`.
+        transitive_emitted = 0
+        for ep_f, mid_f, ep_node, ep_ln, sc_ab in emitted_mitm_call_edges:
+            if transitive_emitted >= 3:
+                break
+            ep_low_t = ep_f.lower()
+            if not (
+                _HANDLER_FILE_RE.search(ep_f)
+                or any(seg in ep_low_t for seg in ("/cli/", "/handler/", "/controller/", "/routes/"))
+            ):
+                continue
+            for co_f in top_bridge_files[:5]:
+                if co_f in {ep_f, mid_f} or (ep_f, co_f) in existing_file_pairs:
+                    continue
+                co_entry_t = file_best_co_sym.get(co_f)
+                if co_entry_t is None:
+                    continue
+                if _bfs_file_imp(mid_f, co_f, max_h=2) <= 0:
+                    continue
+                co_comb_t, co_sym_t, co_ln_t, _co_lits_t = co_entry_t
+                sc_t = max(
+                    0.46 * max(file_best_pkt_score.get(ep_f, 0.0), file_query_score.get(ep_f, 0.0), sc_ab)
+                    + 0.50 * max(file_best_pkt_score.get(co_f, 0.0), co_comb_t)
+                    + 4.0,
+                    max(file_best_pkt_score.get(co_f, 0.0), co_comb_t) - 1.5,
+                )
+                t_lits = list(dict.fromkeys([
+                    *sym_matched_lits.get(co_sym_t.id, ()),
+                    *sym_matched_lits.get(ep_node.id, ()),
+                ]))[:8]
+                if _emit_packet(
+                    entry_sym=ep_node,
+                    resolved_entry_line=ep_ln,
+                    co_sym=co_sym_t,
+                    crit_line=co_ln_t,
+                    fwd_path=[ep_node.id, co_sym_t.id],
+                    ekind="mitm_transitive",
+                    raw_score=sc_t,
+                    matched_lits=t_lits,
+                ):
+                    existing_file_pairs.add((ep_f, co_f))
+                    transitive_emitted += 1
                     break
 
         packets.sort(
@@ -1920,6 +1977,7 @@ class BusinessLogicSliceAnalyzer:
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         same_file_sink_counts: dict[str, int] = {}
+        same_file_sink_locs: set[tuple[str, int]] = set()
         pair_counts: dict[tuple[str, str], int] = {}
         sym_pair_counts: dict[tuple[str, str], int] = {}
         overflow: list[BusinessLogicPacket] = []
@@ -1929,15 +1987,18 @@ class BusinessLogicSliceAnalyzer:
             spk = (pkt.entry_node, pkt.sink_symbol)
             spk_cap = 3 if (pkt.hop_count == 0 and is_same_file) else 2
             pair_cap = 4 if is_same_file else 3
+            sf_loc = (pkt.sink_file, pkt.sink_line)
             if (
                 sink_file_counts.get(pkt.sink_file, 0) < 10
                 and (not is_same_file or same_file_sink_counts.get(pkt.sink_file, 0) < 4)
+                and (not is_same_file or sf_loc not in same_file_sink_locs)
                 and pair_counts.get(pk, 0) < pair_cap
                 and sym_pair_counts.get(spk, 0) < spk_cap
             ):
                 sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
                 if is_same_file:
                     same_file_sink_counts[pkt.sink_file] = same_file_sink_counts.get(pkt.sink_file, 0) + 1
+                    same_file_sink_locs.add(sf_loc)
                 pair_counts[pk] = pair_counts.get(pk, 0) + 1
                 sym_pair_counts[spk] = sym_pair_counts.get(spk, 0) + 1
                 diverse.append(pkt)

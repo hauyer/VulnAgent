@@ -202,6 +202,7 @@ _KEEP_HIGH_DF_ANCHOR_TERMS = frozenset({
     "redirect", "verify", "sign", "reset", "reconnect", "connect",
     "relay", "extension", "webhook", "plugin", "plugins", "cache",
     "path", "url", "param", "params", "encode", "quote", "key", "mcp",
+    "email", "account", "password", "login", "workflow", "action",
 })
 _CJK_SECURITY_CONCEPTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("认证", ("auth",)),
@@ -230,6 +231,16 @@ _CJK_SECURITY_CONCEPTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("伪造", ("spoof", "verify")),
     ("可见性", ("visibility",)),
     ("守卫", ("guard",)),
+    ("邮箱", ("email",)),
+    ("邮件", ("email",)),
+    ("账号", ("account",)),
+    ("账户", ("account",)),
+    ("密码", ("password",)),
+    ("重置", ("reset",)),
+    ("登录", ("login",)),
+    ("接管", ("account", "auth")),
+    ("未验证", ("verify", "email")),
+    ("供应链", ("workflow", "action", "release")),
 )
 
 

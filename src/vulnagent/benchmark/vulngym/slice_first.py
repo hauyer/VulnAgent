@@ -85,7 +85,7 @@ def build_audit_bundle(
     ).analyze(top_n=top_logic)
     logic_seconds = round(time.perf_counter() - logic_started, 3)
     config_started = time.perf_counter()
-    config_report = ConfigSurfaceAnalyzer(root).analyze(top_n=top_config)
+    config_report = ConfigSurfaceAnalyzer(root, query_text=query_text).analyze(top_n=top_config)
     config_seconds = round(time.perf_counter() - config_started, 3)
     elapsed = round(time.perf_counter() - started, 3)
     bundle = {

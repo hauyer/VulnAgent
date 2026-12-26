@@ -56,6 +56,14 @@ _WORKFLOW_SINK_LINE = re.compile(
     r"^\s*(?:-\s*)?(?:run|script|command|cmd)\s*:|^\s*-\s*run\s*:",
     re.IGNORECASE,
 )
+_WORKFLOW_USES_LINE = re.compile(
+    r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([A-Za-z0-9_.-]+)['\"]?",
+    re.IGNORECASE,
+)
+_QUERY_ACTION_REF_RE = re.compile(
+    r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)@([0-9a-fA-F]{7,40}|v?\d+(?:\.\d+)*|[A-Za-z0-9_.-]{2,32})"
+)
+_SHA40_RE = re.compile(r"\b([0-9a-fA-F]{40})\b")
 
 _INSECURE_DEFAULT_RULES: tuple[tuple[str, re.Pattern[str], str, float], ...] = (
     (
@@ -282,8 +290,32 @@ def _evidence(lines: list[str], index: int, radius: int = 2) -> str:
 class ConfigSurfaceAnalyzer:
     """Scan CI workflows, defaults, merge logic and template sandboxes."""
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, *, query_text: str = "") -> None:
         self.root = Path(root).resolve()
+        self.query_text = str(query_text or "")
+
+    def _query_action_hints(self) -> tuple[set[str], set[str], bool]:
+        """Extract referenced GitHub Action names, commit SHAs, and supply-chain intent."""
+        q = self.query_text
+        if not q:
+            return set(), set(), False
+        qlow = q.lower()
+        action_names: set[str] = set()
+        refs: set[str] = set()
+        for m in _QUERY_ACTION_REF_RE.finditer(q):
+            act = m.group(1).lower()
+            ref = m.group(2).lower()
+            action_names.add(act)
+            if "/" in act:
+                action_names.add(act.rsplit("/", 1)[-1])
+            refs.add(ref)
+        for sm in _SHA40_RE.finditer(q):
+            refs.add(sm.group(1).lower())
+        supply_intent = any(
+            kw in qlow
+            for kw in ("supply chain", "supply-chain", "供应链", "action.yml", "workflow", "github actions", "恶意代码")
+        )
+        return action_names, refs, supply_intent
 
     def _workflow_packets(self, path: Path) -> list[ConfigPacket]:
         lines = _read_lines(path)
@@ -291,6 +323,10 @@ class ConfigSurfaceAnalyzer:
         packets: list[ConfigPacket] = []
         in_run_block = False
         run_indent = 0
+        q_actions, q_refs, supply_intent = self._query_action_hints()
+        is_release_wf = any(
+            tok in rel.lower() for tok in ("release", "publish", "deploy", "build", "dist")
+        )
         for index, line in enumerate(lines):
             if len(line) > _MAX_LINE_CHARS:
                 continue
@@ -301,6 +337,38 @@ class ConfigSurfaceAnalyzer:
                 run_indent = indent
             elif in_run_block and stripped and indent <= run_indent and not stripped.startswith("-"):
                 in_run_block = False
+            um = _WORKFLOW_USES_LINE.match(line)
+            if um and (q_actions or q_refs or supply_intent):
+                act_full = um.group(1).lower()
+                act_leaf = act_full.rsplit("/", 1)[-1]
+                ref = um.group(2).lower()
+                act_hit = act_full in q_actions or act_leaf in q_actions
+                ref_hit = ref in q_refs
+                unpinned_tag = not bool(re.fullmatch(r"[0-9a-f]{40}", ref))
+                sc = 0.0
+                if act_hit and ref_hit:
+                    sc = 9.5 + (0.5 if is_release_wf else 0.0)
+                elif ref_hit:
+                    sc = 9.0 + (0.5 if is_release_wf else 0.0)
+                elif act_hit:
+                    sc = 7.0 + (0.8 if is_release_wf else 0.0) + (0.4 if unpinned_tag else 0.0)
+                elif supply_intent and unpinned_tag and is_release_wf:
+                    sc = 4.2
+                if sc > 0:
+                    evidence = _evidence(lines, index)
+                    rule = "workflow_supply_chain_action"
+                    packets.append(ConfigPacket(
+                        packet_id=_packet_id("ci_workflow", rule, rel, index + 1, evidence),
+                        kind="ci_workflow",
+                        rule=rule,
+                        title="Third-party GitHub Action supply-chain reference",
+                        file=rel,
+                        line=index + 1,
+                        cwe_guess="CWE-829",
+                        score=round(sc, 2),
+                        evidence=evidence,
+                        reason=f"workflow invokes external action {um.group(1)}@{um.group(2)}",
+                    ))
             if "${{" not in line:
                 continue
             if not (_WORKFLOW_SINK_LINE.match(line) or in_run_block):
@@ -467,5 +535,6 @@ def analyze_config_surface(
     root: str | Path,
     *,
     top_n: int | None = None,
+    query_text: str = "",
 ) -> ConfigSurfaceReport:
-    return ConfigSurfaceAnalyzer(root).analyze(top_n=top_n)
+    return ConfigSurfaceAnalyzer(root, query_text=query_text).analyze(top_n=top_n)

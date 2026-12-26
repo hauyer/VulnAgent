@@ -2212,6 +2212,71 @@ def test_vulngym_v8_workspace_barrel_reservation_and_monolithic_self_loop(tmp_pa
     assert await_ln in sink_lines, f"Expected await line {await_ln} in {sink_lines}"
 
 
+def test_vulngym_v9_workflow_supply_chain_cjk_account_and_high_sev_exec(tmp_path: Path) -> None:
+    """VulnGym v9.0 must detect GitHub Actions supply-chain action refs in
+    ConfigSurfaceAnalyzer, expand CJK account/email concepts in program_graph,
+    and rank high-severity execution/termination calls like os._exit(0) cleanly."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.config_surface_analyzer import analyze_config_surface
+    from vulnagent.research.program_graph import (
+        build_program_graph,
+        extract_query_priority_terms,
+    )
+
+    # 1) CJK account/email concept expansion
+    terms = extract_query_priority_terms("未验证邮箱变更导致账号接管 供应链")
+    assert "email" in terms and "account" in terms and "workflow" in terms
+
+    # 2) GitHub Actions supply-chain uses: action@sha detection
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "reusable-release.yaml").write_text(
+        "name: Release\n"
+        "on: workflow_call\n"
+        "jobs:\n"
+        "  release:\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@70379aad1a8b40919ce8b382d3cd7d0315cde1d0\n",
+        encoding="utf-8",
+    )
+    cfg_rep = analyze_config_surface(
+        tmp_path,
+        top_n=5,
+        query_text="供应链攻击 checkout@70379aad1a8b40919ce8b382d3cd7d0315cde1d0",
+    )
+    assert any(
+        p.file == ".github/workflows/reusable-release.yaml"
+        and p.line == 6
+        and p.rule == "workflow_supply_chain_action"
+        for p in cfg_rep.packets
+    ), f"Expected workflow supply-chain packet, got {cfg_rep.packets}"
+
+    # 3) High-severity execution/termination sink (`os._exit(0)`) ranks cleanly
+    py_dir = tmp_path / "app"
+    py_dir.mkdir()
+    lines = [
+        "import os",
+        "class MyServerHandler:",
+        "    def do_GET(self):",
+        "        if self.path == '/home':",
+        "            return self.send_ok(self.path)",
+        "        if self.path == '/quit':",
+        "            os._exit(0)",
+    ] + [f"        x_{i} = {i}" for i in range(18)] + [
+        "        if self.path == '/help':",
+        "            return self.send_help(self.path)",
+    ]
+    (py_dir / "wordnet_app.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    q_py = "wordnet_app.py unauthenticated shutdown DoS via GET path"
+    g_py = build_program_graph(py_dir, query_text=q_py)
+    rep_py = analyze_business_logic(py_dir, graph=g_py, query_text=q_py, top_n=10)
+    assert any(
+        p.sink_file == "wordnet_app.py" and p.sink_line == 7
+        for p in rep_py.packets
+    ), f"Expected os._exit(0) at line 7, got {[(p.sink_file, p.sink_line) for p in rep_py.packets]}"
+
+
+
 
 
 
