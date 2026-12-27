@@ -1,0 +1,22 @@
+﻿cwe: CWE-476
+name: 空指针解引用
+languages: [c, cpp]
+surfaces: [分配失败路径, 查找返回 null, 配置缺失]
+code_smells:
+  - "malloc/alloc 结果未检查即解引用"
+  - "查找函数返回 null 后未判空直接使用"
+  - "输入驱动进入无默认值的分支"
+static_seeds:
+  - "codeql: call to alloc without null check then dereference"
+input_strategy: "构造触发分配失败或查找失败的输入（超大长度、缺失键）"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "SEGV（Signal 11）"
+  - "AddressSanitizer: SEGV on unknown address"
+triage_checklist:
+  - "空指针来源是否为目标代码返回"
+  - "是否可由输入稳定触发"
+falsification_hints:
+  - "插桩显示该路径有判空"
+  - "同输入 5 次重放均不触发"
+case_refs: []

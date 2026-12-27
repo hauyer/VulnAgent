@@ -1,0 +1,54 @@
+{
+  "candidate_limit": 400,
+  "candidate_limit_reached": true,
+  "candidate_pair_precision": {
+    "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates",
+    "denominator": 400,
+    "numerator": 6,
+    "status": "available",
+    "value": 0.015
+  },
+  "diagnostic_code_sha256": "870f570527f6b6fa5dcf4a1769199dfc0a7d3ee0db1a910db698a9c86bd162ce",
+  "diagnostic_type": "post_discovery_repeat_sample",
+  "discovery_integrity_audit": {
+    "blind_discovery_claim_valid": false,
+    "finding": "CourseExamRunner._build_public_advisory inferred an unauthorized remote shutdown/DoS class from HTTP protocol alone; that class is absent from task input.json.",
+    "ground_truth_files_opened_during_discovery": false,
+    "operator_knew_prior_candidate_pair_precision_before_relation_filter": true,
+    "quality_metric_eligible_as_fresh_or_blind_evidence": false,
+    "status": "not_blind_due_to_target_specific_prior",
+    "use": "Retain only as a contaminated repeated-sample diagnostic and code-path trace; do not use to claim autonomous quality or generalization."
+  },
+  "official_recall": {
+    "advisory_level": {
+      "denominator": 1,
+      "numerator": 1,
+      "value": 1.0
+    },
+    "entry_level": {
+      "denominator": 1,
+      "numerator": 1,
+      "value": 1.0
+    }
+  },
+  "parent_run_id": "20261018T101141-c56581",
+  "run_id": "20261102T123123-b342e3",
+  "schema": "vulngym-post-run-candidate-diagnostics/1",
+  "scoring_provenance": {
+    "discovery_read_labels": false,
+    "labels_read_by_this_diagnostic": false,
+    "line_tolerance": 5,
+    "official_evaluation_read_labels_after_discovery": true,
+    "source": "persisted official_evaluation.json per-finding matched_entry_ids"
+  },
+  "source_artifacts": {
+    "candidate_file_sha256": "4537442bb3a80ef52c81611ef73ee46afb45ea97b62dda25a7e5d837b7bcf5a2",
+    "official_evaluation_sha256": "55a36ce4226934968a6fd07f712a39d84ea605630fe2d8b37ee7470923524336",
+    "runner_manifest_sha256": "113ff3e4bb2ab97e1a4e26b52e8e2666233b442cfa56f6edb6c6376cb44c4063"
+  },
+  "target": {
+    "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+    "repo_url": "https://github.com/nltk/nltk"
+  },
+  "task_id": "task-8f8f62f0-1a47-4174-a9bc-bb5a44f4c90b"
+}

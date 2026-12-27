@@ -1,0 +1,154 @@
+{
+  "run_id": "20261102T131715-753877",
+  "task_dir": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+  "out_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym",
+  "repo_url": "https://github.com/nltk/nltk",
+  "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+  "project": "nltk",
+  "source_root": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym\\src\\nltk",
+  "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+  "code_identity": {
+    "sha256": "0a73c34951b07acd3b2fa0ebf8c7df504acced21aa95107b257f18a265b7aace",
+    "files": {
+      "src/vulnagent/analyzers/source/audit/context_slice.py": "b2d0dc78711c3ba9185caa2a1206f4cd3fe97794399a07f878804c7c797e6571",
+      "src/vulnagent/analyzers/source/lifecycle/lifecycle_facts.py": "9fde252de5b793fb6a8fb8b16ca17ce33e520f6bd726b05649667ddf229d34e7",
+      "src/vulnagent/analyzers/source/parser/languages.py": "4f97e15f8a31b98ce0c25d2b0f3c4ea10a5740ff5fc027cd91a0f51a0eb9fa83",
+      "src/vulnagent/analyzers/source/parser/native_parser.py": "d6dd3c0d63607ff521278df1dfc83a92383109b72fb8582bd2b9eff037c49373",
+      "src/vulnagent/analyzers/source/parser/python_parser.py": "1badd88eb1a73bad427c7acfa617f8de2aca28b809d5ef90a45e7cb9bbf88fa1",
+      "src/vulnagent/analyzers/source/parser/python_resolver.py": "24488827d086eaeb93a8fef32eb96f68a645e33bd0549bc4a9f88ce3fb309362",
+      "src/vulnagent/analyzers/source/parser/source_project_parser.py": "e02641423d33451a8f4c440add9330ac9e455cba6c5d18d899895cec4bb92639",
+      "src/vulnagent/benchmark/course_exam_runner.py": "6c219179b134d58bf558028bf50123a6f129850c79976c8fb8806db841548dc2",
+      "src/vulnagent/benchmark/course_model.py": "a8a4ba20748dbf0c2c2940e55de0f0f4c6162447df54318e3cc0c611c84c0aa7",
+      "src/vulnagent/benchmark/course_vulngym.py": "c57a77b5713815f843725f158a7b468bb4367922fc8503db843ebef3cf4929bf",
+      "src/vulnagent/benchmark/course_vulngym_localize.py": "e5550161def929c2969ead9d4f57c4dc72fbed4cdcbafc7cedb687d6cc571574",
+      "src/vulnagent/benchmark/endpoint_relations.py": "314956af99141511a36e59609e330f7404c478dafce8487864bb82866dff8ed6",
+      "src/vulnagent/benchmark/leak_guard.py": "f2966d602e3f4289d9e830bf183447a7e48fe752a1530fbfe0c1d6c5a3734c7c",
+      "src/vulnagent/benchmark/typescript_endpoint_relations.cjs": "6988e0c65a3225e5c0965bc8d1010562994fda151d8052e33f4524587178031b",
+      "src/vulnagent/benchmark/typescript_endpoint_relations.py": "730d301730ec218b0cf0ea9305ec4f1a05c22315d90f6d397b02d1f0aba51e70",
+      "src/vulnagent/contracts/source.py": "400780a589f44b5e41bffb097ad6b6c74663a5cc43e3e155d2cfe973d53f5097",
+      "src/vulnagent/llm/base.py": "31ad53440c8e53ef87dbcea16a3072215e2b2cf620009a22fd80dad03f71d1a0",
+      "src/vulnagent/llm/openai_compatible.py": "e84db5f1e5990d346e3a9944160b91510df044731f7ab4768602c93b2d505ffd",
+      "src/vulnagent/llm/router.py": "dd79189adac90567c93f22fcf148b091019bf0c69dcd273bcf43993f611592b8",
+      "src/vulnagent/research/bounded_propagation.py": "50c71ad54513a997dab806bf1dbc8cb8c5301e47411fe7951651368bfd6191ce",
+      "src/vulnagent/research/program_model.py": "efeeea0d8347821390a5cc55eb7a2cecb948a66d5530064b21b9f536c1356b17"
+    }
+  },
+  "model_provider": "deepseek",
+  "model": "deepseek-flash",
+  "model_used": true,
+  "execution_config": {
+    "max_findings": 400,
+    "candidate_generation_budget": 360,
+    "route_recovery_budget": 40,
+    "model_timeout_seconds": 300.0,
+    "use_model": true
+  },
+  "leak_clean": true,
+  "revision_ok": true,
+  "n_findings": 2,
+  "pre_relation_candidate_count": 360,
+  "candidate_generation_limit_reached": true,
+  "route_recovery_limit_reached": false,
+  "finding_limit_reached": false,
+  "endpoint_relation": {
+    "schema_version": 1,
+    "status": "available",
+    "parser": "source_project_python_callgraph",
+    "route_parser_languages": [
+      "python"
+    ],
+    "sink_parser_languages": [
+      "python"
+    ],
+    "typescript_adapter": {
+      "status": "not_used"
+    },
+    "route_sink_generation": {
+      "status": "disabled",
+      "candidate_mode": "disabled",
+      "candidate_limit": 40,
+      "generated_candidate_count": 0,
+      "generated_candidate_counts_by_origin": {
+        "typescript_route_sink_recovery": 0,
+        "python_route_sink_recovery": 0,
+        "typescript_route_sink_empty_pool_fallback": 0,
+        "python_route_sink_empty_pool_fallback": 0
+      },
+      "search": {
+        "python": {
+          "route_count_available": 0,
+          "routes_considered": 0,
+          "relation_pairs_examined": 0,
+          "search_truncated": false,
+          "identity_mismatch_count": 0
+        },
+        "typescript": {}
+      }
+    },
+    "source_file_counts_by_extension": {
+      ".py": 369
+    },
+    "unsupported_source_file_count": 0,
+    "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+    "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+    "project_identity": "https://github.com/nltk/nltk",
+    "route_entry_count": 2,
+    "ast_sink_call_count": 378,
+    "parse_unavailable_files": [],
+    "source_parse_errors": 0,
+    "source_truncated_files": 0,
+    "input_candidate_count": 360,
+    "resolved_candidate_count": 2,
+    "exploration_candidate_count": 354,
+    "counts": {
+      "resolved": 2,
+      "unknown_route": 344,
+      "unsupported_route_language": 0,
+      "unknown_sink": 2,
+      "unsupported_sink_language": 0,
+      "unknown_call_path": 8,
+      "source_identity_mismatch": 0,
+      "parse_unavailable": 0,
+      "duplicate_resolved_pair": 4,
+      "python_recovered_route_sink_candidates": 0,
+      "recovered_route_sink_candidates": 0,
+      "fallback_route_sink_candidates": 0
+    },
+    "generated_candidate_count": 0,
+    "candidate_recovery_budget": 40,
+    "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+    "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym\\discover\\pre_relation_findings.jsonl",
+    "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym\\discover\\endpoint_exploration.jsonl",
+    "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+  },
+  "endpoint_relation_artifacts": {
+    "pre_relation_findings": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym\\discover\\pre_relation_findings.jsonl",
+    "exploration": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym\\discover\\endpoint_exploration.jsonl",
+    "evidence": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-c25a3250-8b29-4dba-9744-6adb26e68978\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+  },
+  "top_ranked_files": [
+    "nltk/app/wordnet_app.py",
+    "nltk/sem/logic.py",
+    "nltk/downloader.py",
+    "nltk/corpus/reader/wordnet.py",
+    "nltk/app/chartparser_app.py",
+    "nltk/data.py",
+    "nltk/draw/util.py",
+    "nltk/probability.py"
+  ],
+  "autonomy": "autonomous_whitebox_localization",
+  "ground_truth_read": false,
+  "execution_state": "completed",
+  "cancellation": null,
+  "course_task_reservation": {
+    "dataset": "vulngym",
+    "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+    "run_id": "20261102T131715-753877",
+    "parent_run_id": "20261102T123123-b342e3",
+    "reserved_at": "2026-11-02T05:17:15.421425+00:00",
+    "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+    "authorization": "user_authorized_code_correction_once",
+    "state": "retest_consumed_before_execution"
+  },
+  "started_at": "2026-11-02T13:18:04"
+}

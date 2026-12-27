@@ -1,0 +1,140 @@
+{
+  "symbols": [
+    {
+      "name": "__list_add",
+      "qualified": "list.__list_add",
+      "file": "list.h",
+      "kind": "function"
+    },
+    {
+      "name": "list_add",
+      "qualified": "list.list_add",
+      "file": "list.h",
+      "kind": "function"
+    },
+    {
+      "name": "list_add_tail",
+      "qualified": "list.list_add_tail",
+      "file": "list.h",
+      "kind": "function"
+    },
+    {
+      "name": "add_gc_object",
+      "qualified": "quickjs.add_gc_object",
+      "file": "quickjs.c",
+      "kind": "function"
+    }
+  ],
+  "fact_count": 35,
+  "counts_by_kind_and_target": {
+    "assignment:field": 6,
+    "call:-": 3,
+    "control_flow_summary:-": 4,
+    "parameter:-": 10,
+    "pointer_dereference:-": 12
+  },
+  "assignment_facts": [
+    {
+      "file": "list.h",
+      "line": 51,
+      "function": "__list_add",
+      "kind": "assignment",
+      "write_targets": [
+        {
+          "kind": "field",
+          "base": "prev",
+          "field_path": [
+            "next"
+          ],
+          "index": null,
+          "text": "prev->next"
+        }
+      ]
+    },
+    {
+      "file": "list.h",
+      "line": 52,
+      "function": "__list_add",
+      "kind": "assignment",
+      "write_targets": [
+        {
+          "kind": "field",
+          "base": "el",
+          "field_path": [
+            "prev"
+          ],
+          "index": null,
+          "text": "el->prev"
+        }
+      ]
+    },
+    {
+      "file": "list.h",
+      "line": 53,
+      "function": "__list_add",
+      "kind": "assignment",
+      "write_targets": [
+        {
+          "kind": "field",
+          "base": "el",
+          "field_path": [
+            "next"
+          ],
+          "index": null,
+          "text": "el->next"
+        }
+      ]
+    },
+    {
+      "file": "list.h",
+      "line": 54,
+      "function": "__list_add",
+      "kind": "assignment",
+      "write_targets": [
+        {
+          "kind": "field",
+          "base": "next",
+          "field_path": [
+            "prev"
+          ],
+          "index": null,
+          "text": "next->prev"
+        }
+      ]
+    },
+    {
+      "file": "quickjs.c",
+      "line": 5574,
+      "function": "add_gc_object",
+      "kind": "assignment",
+      "write_targets": [
+        {
+          "kind": "field",
+          "base": "h",
+          "field_path": [
+            "mark"
+          ],
+          "index": null,
+          "text": "h->mark"
+        }
+      ]
+    },
+    {
+      "file": "quickjs.c",
+      "line": 5575,
+      "function": "add_gc_object",
+      "kind": "assignment",
+      "write_targets": [
+        {
+          "kind": "field",
+          "base": "h",
+          "field_path": [
+            "gc_obj_type"
+          ],
+          "index": null,
+          "text": "h->gc_obj_type"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,290 @@
+INFO: found LLVMFuzzerCustomMutator (0x74e93520e140). Disabling -len_control by default.
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 1335283660
+INFO: Loaded 3 modules   (182523 inline 8-bit counters): 13708 [0x74e9351a79e0, 0x74e9351aaf6c), 959 [0x74e935208a40, 0x74e935208dff), 167856 [0x2d97c90, 0x2dc0c40), 
+INFO: Loaded 3 PC tables (182523 PCs): 13708 [0x74e9351aaf70,0x74e9351e0830), 959 [0x74e935208e00,0x74e93520c9f0), 167856 [0x24c5430,0x2754f30), 
+INFO:        1 files found in /ws/seeds
+INFO:        3 files found in /host_seeds
+INFO: seed corpus: files: 4 min: 924b max: 874375b total: 927042b rss: 72Mb
+gsapi_init_with_args: error -100
+#6	INITED cov: 16348 ft: 25121 corp: 4/115Kb exec/s: 3 rss: 216Mb
+#7	NEW    cov: 16373 ft: 25247 corp: 5/135Kb lim: 65536 exec/s: 2 rss: 232Mb L: 20225/65536 MS: 1 Custom-
+#8	pulse  cov: 16373 ft: 25572 corp: 5/135Kb lim: 65536 exec/s: 2 rss: 261Mb
+	NEW_FUNC[1/2]: 0xec75d0 in pdfi_read_xref_stream_dict /src/ghostpdl/./pdf/pdf_xref.c:405
+	NEW_FUNC[2/2]: 0x1003340 in pdfi_repair_add_object /src/ghostpdl/./pdf/pdf_repair.c:29
+#8	NEW    cov: 16445 ft: 25572 corp: 6/176Kb lim: 65536 exec/s: 2 rss: 261Mb L: 42070/65536 MS: 1 Custom-
+#9	NEW    cov: 16445 ft: 25607 corp: 7/177Kb lim: 65536 exec/s: 2 rss: 272Mb L: 924/65536 MS: 1 CustomCrossOver-
+#10	NEW    cov: 16445 ft: 25673 corp: 8/193Kb lim: 65536 exec/s: 2 rss: 272Mb L: 16589/65536 MS: 1 Custom-
+#11	NEW    cov: 16445 ft: 25699 corp: 9/215Kb lim: 65536 exec/s: 2 rss: 272Mb L: 22855/65536 MS: 1 Custom-
+#12	NEW    cov: 16448 ft: 25785 corp: 10/262Kb lim: 65536 exec/s: 2 rss: 272Mb L: 48222/65536 MS: 1 Custom-
+#13	NEW    cov: 16448 ft: 25811 corp: 11/309Kb lim: 65536 exec/s: 2 rss: 272Mb L: 48222/65536 MS: 1 CustomCrossOver-
+#14	NEW    cov: 16448 ft: 25822 corp: 12/332Kb lim: 65536 exec/s: 2 rss: 272Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#15	NEW    cov: 16448 ft: 25835 corp: 13/354Kb lim: 65536 exec/s: 2 rss: 272Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#16	pulse  cov: 16448 ft: 26020 corp: 13/354Kb lim: 65536 exec/s: 2 rss: 272Mb
+#16	NEW    cov: 16485 ft: 26020 corp: 14/418Kb lim: 65536 exec/s: 2 rss: 272Mb L: 65536/65536 MS: 1 Custom-
+#17	NEW    cov: 16485 ft: 26049 corp: 15/465Kb lim: 65536 exec/s: 2 rss: 273Mb L: 48222/65536 MS: 1 CustomCrossOver-
+#18	NEW    cov: 16485 ft: 26065 corp: 16/529Kb lim: 65536 exec/s: 2 rss: 277Mb L: 65536/65536 MS: 1 Custom-
+#19	NEW    cov: 16485 ft: 26079 corp: 17/545Kb lim: 65536 exec/s: 2 rss: 278Mb L: 16589/65536 MS: 1 Custom-
+#20	NEW    cov: 16485 ft: 26087 corp: 18/562Kb lim: 65536 exec/s: 2 rss: 278Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#21	NEW    cov: 16485 ft: 26092 corp: 19/626Kb lim: 65536 exec/s: 2 rss: 278Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#22	NEW    cov: 16485 ft: 26108 corp: 20/667Kb lim: 65536 exec/s: 2 rss: 278Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#23	NEW    cov: 16485 ft: 26123 corp: 21/714Kb lim: 65536 exec/s: 2 rss: 280Mb L: 48222/65536 MS: 1 CustomCrossOver-
+#24	NEW    cov: 16485 ft: 26160 corp: 22/767Kb lim: 65536 exec/s: 2 rss: 282Mb L: 54472/65536 MS: 1 Custom-
+#25	NEW    cov: 16485 ft: 26178 corp: 23/820Kb lim: 65536 exec/s: 2 rss: 290Mb L: 54472/65536 MS: 1 CustomCrossOver-
+gsapi_init_with_args: error -100
+#26	NEW    cov: 16485 ft: 26188 corp: 24/884Kb lim: 65536 exec/s: 2 rss: 291Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#27	NEW    cov: 16485 ft: 26195 corp: 25/900Kb lim: 65536 exec/s: 2 rss: 291Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#28	NEW    cov: 16485 ft: 26204 corp: 26/923Kb lim: 65536 exec/s: 2 rss: 291Mb L: 22855/65536 MS: 1 Custom-
+#29	NEW    cov: 16485 ft: 26222 corp: 27/976Kb lim: 65536 exec/s: 2 rss: 291Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#30	NEW    cov: 16485 ft: 26225 corp: 28/1040Kb lim: 65536 exec/s: 2 rss: 291Mb L: 65536/65536 MS: 1 Custom-
+#31	NEW    cov: 16485 ft: 26231 corp: 29/1062Kb lim: 65536 exec/s: 2 rss: 291Mb L: 22855/65536 MS: 1 Custom-
+#32	pulse  cov: 16485 ft: 26239 corp: 29/1062Kb lim: 65536 exec/s: 2 rss: 291Mb
+#32	NEW    cov: 16485 ft: 26239 corp: 30/1103Kb lim: 65536 exec/s: 2 rss: 291Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#33	NEW    cov: 16485 ft: 26241 corp: 31/1167Kb lim: 65536 exec/s: 2 rss: 291Mb L: 65536/65536 MS: 1 Custom-
+#34	NEW    cov: 16485 ft: 26251 corp: 32/1208Kb lim: 65536 exec/s: 2 rss: 291Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#35	NEW    cov: 16485 ft: 26255 corp: 33/1224Kb lim: 65536 exec/s: 2 rss: 291Mb L: 16589/65536 MS: 1 Custom-
+#36	NEW    cov: 16485 ft: 26257 corp: 34/1241Kb lim: 65536 exec/s: 2 rss: 291Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#37	NEW    cov: 16485 ft: 26261 corp: 35/1305Kb lim: 65536 exec/s: 2 rss: 291Mb L: 65536/65536 MS: 1 Custom-
+#38	NEW    cov: 16485 ft: 26279 corp: 36/1346Kb lim: 65536 exec/s: 2 rss: 291Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#39	NEW    cov: 16485 ft: 26287 corp: 37/1410Kb lim: 65536 exec/s: 2 rss: 291Mb L: 65536/65536 MS: 1 Custom-
+#40	NEW    cov: 16485 ft: 26292 corp: 38/1411Kb lim: 65536 exec/s: 2 rss: 292Mb L: 924/65536 MS: 1 CustomCrossOver-
+#41	NEW    cov: 16485 ft: 26300 corp: 39/1452Kb lim: 65536 exec/s: 2 rss: 299Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#42	NEW    cov: 16485 ft: 26309 corp: 40/1470Kb lim: 65536 exec/s: 2 rss: 299Mb L: 18761/65536 MS: 1 Custom-
+#43	NEW    cov: 16485 ft: 26312 corp: 41/1486Kb lim: 65536 exec/s: 2 rss: 299Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#44	NEW    cov: 16485 ft: 26319 corp: 42/1509Kb lim: 65536 exec/s: 2 rss: 299Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#45	NEW    cov: 16485 ft: 26324 corp: 43/1531Kb lim: 65536 exec/s: 2 rss: 299Mb L: 22855/65536 MS: 1 Custom-
+#46	NEW    cov: 16485 ft: 26330 corp: 44/1584Kb lim: 65536 exec/s: 2 rss: 299Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#47	NEW    cov: 16485 ft: 26336 corp: 45/1618Kb lim: 65536 exec/s: 2 rss: 309Mb L: 35154/65536 MS: 1 CustomCrossOver-
+#48	NEW    cov: 16485 ft: 26352 corp: 46/1645Kb lim: 65536 exec/s: 2 rss: 309Mb L: 27588/65536 MS: 1 Custom-
+#49	NEW    cov: 16485 ft: 26355 corp: 47/1662Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 Custom-
+#50	NEW    cov: 16485 ft: 26377 corp: 48/1712Kb lim: 65536 exec/s: 2 rss: 309Mb L: 51211/65536 MS: 1 Custom-
+#51	NEW    cov: 16485 ft: 26381 corp: 49/1728Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#52	NEW    cov: 16485 ft: 26383 corp: 50/1744Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 Custom-
+#53	NEW    cov: 16485 ft: 26399 corp: 51/1792Kb lim: 65536 exec/s: 2 rss: 309Mb L: 48884/65536 MS: 1 Custom-
+#54	NEW    cov: 16485 ft: 26402 corp: 52/1810Kb lim: 65536 exec/s: 2 rss: 309Mb L: 18761/65536 MS: 1 CustomCrossOver-
+#55	NEW    cov: 16485 ft: 26404 corp: 53/1832Kb lim: 65536 exec/s: 2 rss: 309Mb L: 22855/65536 MS: 1 Custom-
+#56	NEW    cov: 16485 ft: 26410 corp: 54/1873Kb lim: 65536 exec/s: 2 rss: 309Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#57	NEW    cov: 16485 ft: 26411 corp: 55/1890Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 Custom-
+#58	NEW    cov: 16485 ft: 26424 corp: 56/1891Kb lim: 65536 exec/s: 2 rss: 309Mb L: 924/65536 MS: 1 CustomCrossOver-
+#59	NEW    cov: 16485 ft: 26425 corp: 57/1913Kb lim: 65536 exec/s: 2 rss: 309Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#60	NEW    cov: 16485 ft: 26438 corp: 58/1954Kb lim: 65536 exec/s: 2 rss: 309Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#61	NEW    cov: 16485 ft: 26452 corp: 59/2010Kb lim: 65536 exec/s: 2 rss: 309Mb L: 57204/65536 MS: 1 Custom-
+gsapi_init_with_args: error -100
+#62	NEW    cov: 16485 ft: 26458 corp: 60/2074Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#63	NEW    cov: 16485 ft: 26467 corp: 61/2124Kb lim: 65536 exec/s: 2 rss: 309Mb L: 51059/65536 MS: 1 Custom-
+#64	pulse  cov: 16485 ft: 26470 corp: 61/2124Kb lim: 65536 exec/s: 2 rss: 309Mb
+#64	NEW    cov: 16485 ft: 26470 corp: 62/2188Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 Custom-
+#65	NEW    cov: 16485 ft: 26472 corp: 63/2229Kb lim: 65536 exec/s: 2 rss: 309Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#66	NEW    cov: 16485 ft: 26475 corp: 64/2245Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#67	NEW    cov: 16485 ft: 26477 corp: 65/2261Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 Custom-
+#68	NEW    cov: 16485 ft: 26492 corp: 66/2320Kb lim: 65536 exec/s: 2 rss: 309Mb L: 60064/65536 MS: 1 Custom-
+#69	NEW    cov: 16485 ft: 26495 corp: 67/2347Kb lim: 65536 exec/s: 2 rss: 309Mb L: 27588/65536 MS: 1 CustomCrossOver-
+#70	NEW    cov: 16485 ft: 26500 corp: 68/2368Kb lim: 65536 exec/s: 2 rss: 309Mb L: 22104/65536 MS: 1 Custom-
+#71	NEW    cov: 16485 ft: 26507 corp: 69/2432Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 Custom-
+#72	NEW    cov: 16485 ft: 26521 corp: 70/2462Kb lim: 65536 exec/s: 2 rss: 309Mb L: 30506/65536 MS: 1 Custom-
+#74	NEW    cov: 16485 ft: 26523 corp: 71/2488Kb lim: 65536 exec/s: 2 rss: 309Mb L: 26252/65536 MS: 2 CustomCrossOver-Custom-
+#75	NEW    cov: 16485 ft: 26531 corp: 72/2510Kb lim: 65536 exec/s: 2 rss: 309Mb L: 22336/65536 MS: 1 Custom-
+#76	NEW    cov: 16485 ft: 26533 corp: 73/2574Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#77	NEW    cov: 16485 ft: 26541 corp: 74/2629Kb lim: 65536 exec/s: 2 rss: 309Mb L: 57033/65536 MS: 1 Custom-
+#79	NEW    cov: 16485 ft: 26545 corp: 75/2652Kb lim: 65536 exec/s: 2 rss: 309Mb L: 22855/65536 MS: 2 CustomCrossOver-CustomCrossOver-
+#80	NEW    cov: 16485 ft: 26546 corp: 76/2716Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#81	NEW    cov: 16485 ft: 26547 corp: 77/2743Kb lim: 65536 exec/s: 2 rss: 309Mb L: 27588/65536 MS: 1 CustomCrossOver-
+#82	NEW    cov: 16485 ft: 26560 corp: 78/2789Kb lim: 65536 exec/s: 2 rss: 309Mb L: 47739/65536 MS: 1 Custom-
+#83	NEW    cov: 16485 ft: 26561 corp: 79/2816Kb lim: 65536 exec/s: 2 rss: 309Mb L: 27588/65536 MS: 1 Custom-
+#84	NEW    cov: 16485 ft: 26563 corp: 80/2837Kb lim: 65536 exec/s: 2 rss: 309Mb L: 21060/65536 MS: 1 Custom-
+#85	NEW    cov: 16485 ft: 26571 corp: 81/2885Kb lim: 65536 exec/s: 2 rss: 309Mb L: 49611/65536 MS: 1 Custom-
+#86	NEW    cov: 16485 ft: 26577 corp: 82/2938Kb lim: 65536 exec/s: 2 rss: 309Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#87	NEW    cov: 16485 ft: 26580 corp: 83/2955Kb lim: 65536 exec/s: 2 rss: 309Mb L: 17597/65536 MS: 1 Custom-
+#88	NEW    cov: 16485 ft: 26582 corp: 84/3019Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#89	NEW    cov: 16485 ft: 26583 corp: 85/3042Kb lim: 65536 exec/s: 2 rss: 309Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#90	NEW    cov: 16485 ft: 26584 corp: 86/3106Kb lim: 65536 exec/s: 2 rss: 309Mb L: 65536/65536 MS: 1 Custom-
+#91	NEW    cov: 16485 ft: 26585 corp: 87/3126Kb lim: 65536 exec/s: 2 rss: 309Mb L: 20225/65536 MS: 1 CustomCrossOver-
+#92	NEW    cov: 16485 ft: 26590 corp: 88/3175Kb lim: 65536 exec/s: 2 rss: 309Mb L: 50463/65536 MS: 1 Custom-
+#93	NEW    cov: 16488 ft: 26773 corp: 89/3180Kb lim: 65536 exec/s: 2 rss: 309Mb L: 4917/65536 MS: 1 Custom-
+#94	NEW    cov: 16488 ft: 26775 corp: 90/3196Kb lim: 65536 exec/s: 2 rss: 309Mb L: 16589/65536 MS: 1 Custom-
+#95	NEW    cov: 16488 ft: 26779 corp: 91/3237Kb lim: 65536 exec/s: 2 rss: 309Mb L: 41728/65536 MS: 1 Custom-
+#96	NEW    cov: 16488 ft: 26781 corp: 92/3258Kb lim: 65536 exec/s: 2 rss: 309Mb L: 21821/65536 MS: 1 Custom-
+#97	NEW    cov: 16488 ft: 26787 corp: 93/3299Kb lim: 65536 exec/s: 2 rss: 318Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#98	NEW    cov: 16488 ft: 26793 corp: 94/3330Kb lim: 65536 exec/s: 2 rss: 318Mb L: 32028/65536 MS: 1 Custom-
+#99	NEW    cov: 16488 ft: 26797 corp: 95/3394Kb lim: 65536 exec/s: 2 rss: 319Mb L: 65536/65536 MS: 1 Custom-
+#101	NEW    cov: 16488 ft: 26799 corp: 96/3458Kb lim: 65536 exec/s: 2 rss: 319Mb L: 65536/65536 MS: 2 Custom-CustomCrossOver-
+#102	NEW    cov: 16488 ft: 26807 corp: 97/3494Kb lim: 65536 exec/s: 2 rss: 319Mb L: 37074/65536 MS: 1 Custom-
+#103	NEW    cov: 16488 ft: 26808 corp: 98/3511Kb lim: 65536 exec/s: 2 rss: 319Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#104	NEW    cov: 16488 ft: 26811 corp: 99/3533Kb lim: 65536 exec/s: 2 rss: 319Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#105	NEW    cov: 16488 ft: 26815 corp: 100/3597Kb lim: 65536 exec/s: 2 rss: 319Mb L: 65536/65536 MS: 1 Custom-
+#106	NEW    cov: 16488 ft: 26822 corp: 101/3648Kb lim: 65536 exec/s: 2 rss: 319Mb L: 52244/65536 MS: 1 Custom-
+#107	NEW    cov: 16488 ft: 26824 corp: 102/3712Kb lim: 65536 exec/s: 2 rss: 319Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#108	NEW    cov: 16488 ft: 26829 corp: 103/3746Kb lim: 65536 exec/s: 2 rss: 319Mb L: 34923/65536 MS: 1 Custom-
+#109	NEW    cov: 16488 ft: 26835 corp: 104/3789Kb lim: 65536 exec/s: 2 rss: 319Mb L: 43551/65536 MS: 1 Custom-
+#110	NEW    cov: 16488 ft: 26838 corp: 105/3844Kb lim: 65536 exec/s: 2 rss: 320Mb L: 57033/65536 MS: 1 Custom-
+#112	NEW    cov: 16488 ft: 26840 corp: 106/3861Kb lim: 65536 exec/s: 2 rss: 320Mb L: 16589/65536 MS: 2 Custom-CustomCrossOver-
+#113	NEW    cov: 16488 ft: 26843 corp: 107/3889Kb lim: 65536 exec/s: 2 rss: 321Mb L: 29207/65536 MS: 1 Custom-
+#114	NEW    cov: 16488 ft: 26846 corp: 108/3953Kb lim: 65536 exec/s: 2 rss: 321Mb L: 65536/65536 MS: 1 Custom-
+#115	NEW    cov: 16488 ft: 26849 corp: 109/3975Kb lim: 65536 exec/s: 2 rss: 321Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#116	NEW    cov: 16488 ft: 26851 corp: 110/3992Kb lim: 65536 exec/s: 2 rss: 321Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#118	NEW    cov: 16488 ft: 26853 corp: 111/4018Kb lim: 65536 exec/s: 2 rss: 321Mb L: 26894/65536 MS: 2 CustomCrossOver-Custom-
+#119	NEW    cov: 16488 ft: 26856 corp: 112/4059Kb lim: 65536 exec/s: 2 rss: 321Mb L: 42271/65536 MS: 1 Custom-
+#120	NEW    cov: 16488 ft: 26864 corp: 113/4100Kb lim: 65536 exec/s: 2 rss: 321Mb L: 41728/65536 MS: 1 CustomCrossOver-
+#121	NEW    cov: 16488 ft: 26870 corp: 114/4150Kb lim: 65536 exec/s: 2 rss: 321Mb L: 51059/65536 MS: 1 CustomCrossOver-
+#122	NEW    cov: 16488 ft: 26874 corp: 115/4187Kb lim: 65536 exec/s: 2 rss: 321Mb L: 37868/65536 MS: 1 Custom-
+#123	NEW    cov: 16488 ft: 26884 corp: 116/4248Kb lim: 65536 exec/s: 2 rss: 329Mb L: 62685/65536 MS: 1 Custom-
+#124	NEW    cov: 16488 ft: 26891 corp: 117/4304Kb lim: 65536 exec/s: 2 rss: 340Mb L: 57204/65536 MS: 1 CustomCrossOver-
+#125	NEW    cov: 16488 ft: 26899 corp: 118/4357Kb lim: 65536 exec/s: 2 rss: 341Mb L: 54614/65536 MS: 1 Custom-
+#127	NEW    cov: 16488 ft: 26900 corp: 119/4373Kb lim: 65536 exec/s: 2 rss: 341Mb L: 16589/65536 MS: 2 CustomCrossOver-Custom-
+#128	pulse  cov: 16488 ft: 26900 corp: 119/4373Kb lim: 65536 exec/s: 2 rss: 341Mb
+#129	NEW    cov: 16488 ft: 26902 corp: 120/4402Kb lim: 65536 exec/s: 2 rss: 341Mb L: 29533/65536 MS: 2 Custom-Custom-
+#130	NEW    cov: 16488 ft: 26903 corp: 121/4439Kb lim: 65536 exec/s: 2 rss: 341Mb L: 37868/65536 MS: 1 CustomCrossOver-
+#132	NEW    cov: 16488 ft: 26904 corp: 122/4503Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 2 Custom-Custom-
+#135	NEW    cov: 16488 ft: 26905 corp: 123/4525Kb lim: 65536 exec/s: 2 rss: 341Mb L: 22855/65536 MS: 3 CustomCrossOver-Custom-Custom-
+#136	NEW    cov: 16488 ft: 26909 corp: 124/4572Kb lim: 65536 exec/s: 2 rss: 341Mb L: 47312/65536 MS: 1 Custom-
+#137	NEW    cov: 16488 ft: 26912 corp: 125/4625Kb lim: 65536 exec/s: 2 rss: 341Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#139	NEW    cov: 16488 ft: 26913 corp: 126/4689Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 2 CustomCrossOver-CustomCrossOver-
+gsapi_init_with_args: error -100
+#140	NEW    cov: 16488 ft: 26916 corp: 127/4753Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#141	NEW    cov: 16488 ft: 26918 corp: 128/4817Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 1 Custom-
+#142	NEW    cov: 16488 ft: 26925 corp: 129/4870Kb lim: 65536 exec/s: 2 rss: 341Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#144	NEW    cov: 16488 ft: 26926 corp: 130/4931Kb lim: 65536 exec/s: 2 rss: 341Mb L: 62685/65536 MS: 2 CustomCrossOver-Custom-
+#145	NEW    cov: 16488 ft: 26928 corp: 131/4954Kb lim: 65536 exec/s: 2 rss: 341Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#149	NEW    cov: 16488 ft: 26931 corp: 132/5018Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 4 CustomCrossOver-CustomCrossOver-CustomCrossOver-Custom-
+#154	NEW    cov: 16488 ft: 26932 corp: 133/5082Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 5 CustomCrossOver-CustomCrossOver-CustomCrossOver-CustomCrossOver-CustomCrossOver-
+#155	NEW    cov: 16488 ft: 26933 corp: 134/5146Kb lim: 65536 exec/s: 2 rss: 341Mb L: 65536/65536 MS: 1 Custom-
+#156	NEW    cov: 16488 ft: 26939 corp: 135/5187Kb lim: 65536 exec/s: 2 rss: 341Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#157	NEW    cov: 16488 ft: 26941 corp: 136/5203Kb lim: 65536 exec/s: 2 rss: 341Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#158	NEW    cov: 16488 ft: 26944 corp: 137/5244Kb lim: 65536 exec/s: 2 rss: 343Mb L: 42070/65536 MS: 1 CustomCrossOver-
+gsapi_init_with_args: error -100
+#159	NEW    cov: 16488 ft: 26946 corp: 138/5308Kb lim: 65536 exec/s: 2 rss: 343Mb L: 65536/65536 MS: 1 CustomCrossOver-
+#161	NEW    cov: 16488 ft: 26947 corp: 139/5336Kb lim: 65536 exec/s: 2 rss: 345Mb L: 29038/65536 MS: 2 CustomCrossOver-Custom-
+#162	NEW    cov: 16488 ft: 26951 corp: 140/5390Kb lim: 65536 exec/s: 2 rss: 345Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#163	NEW    cov: 16488 ft: 26952 corp: 141/5414Kb lim: 65536 exec/s: 2 rss: 345Mb L: 25016/65536 MS: 1 Custom-
+#164	NEW    cov: 16488 ft: 26956 corp: 142/5442Kb lim: 65536 exec/s: 2 rss: 345Mb L: 29207/65536 MS: 1 Custom-
+#165	NEW    cov: 16488 ft: 26958 corp: 143/5470Kb lim: 65536 exec/s: 2 rss: 345Mb L: 28590/65536 MS: 1 Custom-
+#167	NEW    cov: 16488 ft: 26960 corp: 144/5534Kb lim: 65536 exec/s: 2 rss: 345Mb L: 65536/65536 MS: 2 Custom-CustomCrossOver-
+#170	NEW    cov: 16488 ft: 26961 corp: 145/5562Kb lim: 65536 exec/s: 2 rss: 345Mb L: 28590/65536 MS: 3 Custom-CustomCrossOver-CustomCrossOver-
+#171	NEW    cov: 16488 ft: 26962 corp: 146/5579Kb lim: 65536 exec/s: 2 rss: 345Mb L: 16589/65536 MS: 1 CustomCrossOver-
+#173	NEW    cov: 16488 ft: 26963 corp: 147/5605Kb lim: 65536 exec/s: 2 rss: 345Mb L: 27588/65536 MS: 2 Custom-CustomCrossOver-
+#175	NEW    cov: 16488 ft: 26965 corp: 148/5669Kb lim: 65536 exec/s: 2 rss: 345Mb L: 65536/65536 MS: 2 Custom-CustomCrossOver-
+#176	NEW    cov: 16488 ft: 26967 corp: 149/5704Kb lim: 65536 exec/s: 2 rss: 345Mb L: 34923/65536 MS: 1 CustomCrossOver-
+#177	NEW    cov: 16488 ft: 26968 corp: 150/5757Kb lim: 65536 exec/s: 2 rss: 345Mb L: 54472/65536 MS: 1 CustomCrossOver-
+#179	NEW    cov: 16488 ft: 26974 corp: 151/5762Kb lim: 65536 exec/s: 2 rss: 351Mb L: 4917/65536 MS: 2 CustomCrossOver-CustomCrossOver-
+#182	NEW    cov: 16488 ft: 26976 corp: 152/5779Kb lim: 65536 exec/s: 2 rss: 351Mb L: 17807/65536 MS: 3 Custom-CustomCrossOver-Custom-
+#183	NEW    cov: 16488 ft: 26978 corp: 153/5838Kb lim: 65536 exec/s: 2 rss: 363Mb L: 60064/65536 MS: 1 CustomCrossOver-
+#184	NEW    cov: 16488 ft: 26985 corp: 154/5885Kb lim: 65536 exec/s: 2 rss: 365Mb L: 49014/65536 MS: 1 Custom-
+#189	NEW    cov: 16488 ft: 26986 corp: 155/5910Kb lim: 65536 exec/s: 2 rss: 365Mb L: 25084/65536 MS: 5 Custom-CustomCrossOver-CustomCrossOver-Custom-Custom-
+#190	NEW    cov: 16488 ft: 26992 corp: 156/5915Kb lim: 65536 exec/s: 2 rss: 365Mb L: 4917/65536 MS: 1 CustomCrossOver-
+#191	NEW    cov: 16488 ft: 26993 corp: 157/5974Kb lim: 65536 exec/s: 2 rss: 365Mb L: 60620/65536 MS: 1 Custom-
+#194	NEW    cov: 16488 ft: 26996 corp: 158/5992Kb lim: 65536 exec/s: 2 rss: 365Mb L: 18761/65536 MS: 3 CustomCrossOver-CustomCrossOver-CustomCrossOver-
+#195	NEW    cov: 16488 ft: 27000 corp: 159/6033Kb lim: 65536 exec/s: 2 rss: 365Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#197	NEW    cov: 16488 ft: 27004 corp: 160/6038Kb lim: 65536 exec/s: 2 rss: 365Mb L: 4917/65536 MS: 2 CustomCrossOver-CustomCrossOver-
+#200	NEW    cov: 16488 ft: 27005 corp: 161/6076Kb lim: 65536 exec/s: 2 rss: 365Mb L: 38990/65536 MS: 3 Custom-CustomCrossOver-Custom-
+#201	NEW    cov: 16488 ft: 27006 corp: 162/6099Kb lim: 65536 exec/s: 2 rss: 365Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#204	NEW    cov: 16488 ft: 27008 corp: 163/6120Kb lim: 65536 exec/s: 2 rss: 365Mb L: 22186/65536 MS: 3 CustomCrossOver-CustomCrossOver-Custom-
+#205	NEW    cov: 16488 ft: 27011 corp: 164/6169Kb lim: 65536 exec/s: 2 rss: 365Mb L: 49611/65536 MS: 1 CustomCrossOver-
+#207	NEW    cov: 16488 ft: 27012 corp: 165/6195Kb lim: 65536 exec/s: 2 rss: 365Mb L: 26702/65536 MS: 2 Custom-Custom-
+#208	NEW    cov: 16488 ft: 27013 corp: 166/6232Kb lim: 65536 exec/s: 2 rss: 365Mb L: 38365/65536 MS: 1 Custom-
+#209	NEW    cov: 16488 ft: 27016 corp: 167/6288Kb lim: 65536 exec/s: 2 rss: 365Mb L: 57475/65536 MS: 1 Custom-
+#210	NEW    cov: 16488 ft: 27019 corp: 168/6342Kb lim: 65536 exec/s: 2 rss: 365Mb L: 54577/65536 MS: 1 Custom-
+#211	NEW    cov: 16488 ft: 27020 corp: 169/6364Kb lim: 65536 exec/s: 2 rss: 365Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#214	NEW    cov: 16488 ft: 27023 corp: 170/6428Kb lim: 65536 exec/s: 2 rss: 365Mb L: 65536/65536 MS: 3 Custom-Custom-Custom-
+#215	NEW    cov: 16488 ft: 27025 corp: 171/6450Kb lim: 65536 exec/s: 2 rss: 365Mb L: 22855/65536 MS: 1 CustomCrossOver-
+#219	NEW    cov: 16488 ft: 27026 corp: 172/6514Kb lim: 65536 exec/s: 2 rss: 365Mb L: 65536/65536 MS: 4 Custom-CustomCrossOver-CustomCrossOver-Custom-
+#221	NEW    cov: 16488 ft: 27029 corp: 173/6550Kb lim: 65536 exec/s: 2 rss: 365Mb L: 36971/65536 MS: 2 Custom-Custom-
+#224	NEW    cov: 16488 ft: 27030 corp: 174/6581Kb lim: 65536 exec/s: 2 rss: 365Mb L: 31015/65536 MS: 3 Custom-Custom-CustomCrossOver-
+#228	NEW    cov: 16488 ft: 27032 corp: 175/6645Kb lim: 65536 exec/s: 2 rss: 365Mb L: 65536/65536 MS: 4 CustomCrossOver-CustomCrossOver-Custom-CustomCrossOver-
+#229	NEW    cov: 16488 ft: 27033 corp: 176/6695Kb lim: 65536 exec/s: 2 rss: 365Mb L: 51211/65536 MS: 1 CustomCrossOver-
+#230	NEW    cov: 16488 ft: 27038 corp: 177/6736Kb lim: 65536 exec/s: 2 rss: 365Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#231	NEW    cov: 16488 ft: 27042 corp: 178/6777Kb lim: 65536 exec/s: 2 rss: 365Mb L: 42070/65536 MS: 1 CustomCrossOver-
+#232	NEW    cov: 16488 ft: 27043 corp: 179/6825Kb lim: 65536 exec/s: 2 rss: 366Mb L: 49014/65536 MS: 1 CustomCrossOver-
+#234	NEW    cov: 16488 ft: 27044 corp: 180/6841Kb lim: 65536 exec/s: 2 rss: 366Mb L: 16589/65536 MS: 2 Custom-CustomCrossOver-
+=================================================================
+==1==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x7ffc3a44ade0 at pc 0x0000004bf1e3 bp 0x7ffc3a449db0 sp 0x7ffc3a449570
+WRITE of size 7955 at 0x7ffc3a44ade0 thread T0
+    #0 0x4bf1e2 in __interceptor_memcpy /src/llvm-project/compiler-rt/lib/asan/../sanitizer_common/sanitizer_common_interceptors.inc:827:5
+    #1 0xf5fcbf in pdfi_open_CIDFont_substitute_file /src/ghostpdl/./pdf/pdf_font.c:332:9
+    #2 0xf5e1c4 in pdfi_load_font /src/ghostpdl/./pdf/pdf_font.c:761:29
+    #3 0xf6d326 in pdfi_read_type0_font /src/ghostpdl/./pdf/pdf_font0.c:277:16
+    #4 0xf5d684 in pdfi_load_font /src/ghostpdl/./pdf/pdf_font.c:656:16
+    #5 0xf63234 in pdfi_load_dict_font /src/ghostpdl/./pdf/pdf_font.c:824:16
+    #6 0xf678b5 in pdfi_load_resource_font /src/ghostpdl/./pdf/pdf_font.c:864:12
+    #7 0xf678b5 in pdfi_Tf /src/ghostpdl/./pdf/pdf_font.c:1310:12
+    #8 0xedbae3 in pdfi_interpret_stream_operator /src/ghostpdl/./pdf/pdf_int.c:1624:24
+    #9 0xeda008 in pdfi_interpret_content_stream /src/ghostpdl/./pdf/pdf_int.c:2103:32
+    #10 0xf34d7f in pdfi_process_page_contents /src/ghostpdl/./pdf/pdf_page.c:126:20
+    #11 0xf34d7f in pdfi_process_one_page /src/ghostpdl/./pdf/pdf_page.c:151:12
+    #12 0xf34d7f in pdfi_page_render /src/ghostpdl/./pdf/pdf_page.c:895:12
+    #13 0xe9c845 in zPDFdrawpage /src/ghostpdl/./psi/zpdfops.c:910:12
+    #14 0xcffd1b in interp /src/ghostpdl/./psi/interp.c:1725:40
+    #15 0xcffd1b in gs_call_interp /src/ghostpdl/./psi/interp.c:522:12
+    #16 0xcffd1b in gs_interpret /src/ghostpdl/./psi/interp.c:479:12
+    #17 0x56912a in gs_main_interpret /src/ghostpdl/./psi/imain.c:257:12
+    #18 0x56912a in gs_main_run_string_end /src/ghostpdl/./psi/imain.c:945:12
+    #19 0x56912a in gs_main_run_string_with_length /src/ghostpdl/./psi/imain.c:889:12
+    #20 0x5645d2 in gs_main_run_string /src/ghostpdl/./psi/imain.c:870:12
+    #21 0x101dad1 in run_string /src/ghostpdl/./psi/imainarg.c:1166:12
+    #22 0x1019b09 in swproc /src/ghostpdl/./psi/imainarg.c:367:20
+    #23 0x10169ee in gs_main_init_with_args01 /src/ghostpdl/./psi/imainarg.c:224:24
+    #24 0x101d859 in gs_main_init_with_args /src/ghostpdl/./psi/imainarg.c:289:16
+    #25 0xce8394 in psapi_init_with_args /src/ghostpdl/./psi/psapi.c:281:12
+    #26 0x560ae0 in gsapi_init_with_args /src/ghostpdl/./psi/iapi.c:247:12
+    #27 0x55fcb0 in gs_to_raster_fuzz /src/gstoraster_fuzzer.cc:97:8
+    #28 0x55fcb0 in LLVMFuzzerTestOneInput /src/gstoraster_fuzzer.cc:114:2
+    #29 0x457fb3 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) cxa_noexception.cpp
+    #30 0x45779a in fuzzer::Fuzzer::RunOne(unsigned char const*, unsigned long, bool, fuzzer::InputInfo*, bool, bool*) cxa_noexception.cpp
+    #31 0x45903b in fuzzer::Fuzzer::MutateAndTestOne() cxa_noexception.cpp
+    #32 0x459b25 in fuzzer::Fuzzer::Loop(std::__Fuzzer::vector<fuzzer::SizedFile, std::__Fuzzer::allocator<fuzzer::SizedFile> >&) cxa_noexception.cpp
+    #33 0x44925f in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) cxa_noexception.cpp
+    #34 0x4723b2 in main /src/llvm-project/compiler-rt/lib/fuzzer/FuzzerMain.cpp:20:10
+    #35 0x74e934ba1082 in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x24082)
+    #36 0x4209fd in _start (/out/gstoraster_fuzzer+0x4209fd)
+
+Address 0x7ffc3a44ade0 is located in stack of thread T0 at offset 4128 in frame
+    #0 0xf5f55f in pdfi_open_CIDFont_substitute_file /src/ghostpdl/./pdf/pdf_font.c:169
+
+  This frame has 11 object(s):
+    [32, 4128) 'fontfname' (line 171)
+    [4256, 4264) 's' (line 172) <== Memory access at offset 4128 partially underflows this variable
+    [4288, 4296) 'cidname' (line 173) <== Memory access at offset 4128 partially underflows this variable
+    [4320, 4336) 'fname' (line 174) <== Memory access at offset 4128 partially underflows this variable
+    [4352, 4360) 'mname' (line 179) <== Memory access at offset 4128 partially underflows this variable
+    [4384, 4392) 'csi' (line 180) <== Memory access at offset 4128 partially underflows this variable
+    [4416, 4424) 'csi_reg' (line 184) <== Memory access at offset 4128 partially underflows this variable
+    [4448, 4456) 'csi_ord' (line 184) <== Memory access at offset 4128 partially underflows this variable
+    [4480, 4488) 'reg_ord' (line 190) <== Memory access at offset 4128 partially underflows this variable
+    [4512, 4516) 'defcidfallacklen' (line 215) <== Memory access at offset 4128 partially underflows this variable
+    [4528, 4532) 'len' (line 232) <== Memory access at offset 4128 partially underflows this variable
+HINT: this may be a false positive if your program uses some custom stack unwind mechanism, swapcontext or vfork
+      (longjmp and C++ exceptions *are* supported)
+SUMMARY: AddressSanitizer: stack-buffer-overflow /src/llvm-project/compiler-rt/lib/asan/../sanitizer_common/sanitizer_common_interceptors.inc:827:5 in __interceptor_memcpy
+Shadow bytes around the buggy address:
+  0x100007481560: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x100007481570: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x100007481580: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x100007481590: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x1000074815a0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=>0x1000074815b0: 00 00 00 00 00 00 00 00 00 00 00 00[f2]f2 f2 f2
+  0x1000074815c0: f2 f2 f2 f2 f2 f2 f2 f2 f2 f2 f2 f2 00 f2 f2 f2
+  0x1000074815d0: 00 f2 f2 f2 00 00 f2 f2 f8 f2 f2 f2 f8 f2 f2 f2
+  0x1000074815e0: f8 f2 f2 f2 f8 f2 f2 f2 f8 f2 f2 f2 f8 f2 f8 f3
+  0x1000074815f0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x100007481600: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==1==ABORTING
+MS: 1 Custom-; base unit: 4195a6600a6f9da5d90538c56996427f47f4922e
+artifact_prefix='/ws/crash/'; Test unit written to /ws/crash/crash-72a2ca1c39fe1dcb0c2cde13bedb38572cfb23be

@@ -1,0 +1,10 @@
+{
+  "repo_url": "https://github.com/nltk/nltk",
+  "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+  "project": "nltk",
+  "source_tree": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym\\src\\nltk",
+  "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+  "workspace_root": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\2026-10-22-real-e2e-current",
+  "docker_available": null,
+  "prepared_at": "20261022T075014Z"
+}

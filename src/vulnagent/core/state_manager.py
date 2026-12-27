@@ -17,6 +17,7 @@ _TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
 
     TaskStatus.PLANNING: {
         TaskStatus.ANALYZING,
+        TaskStatus.DYNAMIC_TESTING,
         TaskStatus.REPORTING,
         TaskStatus.FAILED,
     },

@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00313",
+    "report_id": "GHSA-4M3H-WP5W-5HQH",
+    "project": "apache/airflow",
+    "vuln_title": "Apache Airflow DagVersion listing endpoint wildcard authorization bypass",
+    "category": "业务逻辑/BL-AUTHZ-BROKEN(授权逻辑错误)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "fcfaea2c66aca65f",
+      "bytes": 65904031
+    },
+    "static_scan": {
+      "n_files": 1890,
+      "top": [
+        {
+          "file": "providers/fab/src/airflow/providers/fab/auth_manager/security_manager/override.py",
+          "score": 891,
+          "n_sink": 254,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/hashicorp/src/airflow/providers/hashicorp/_internal_client/vault_client.py",
+          "score": 427,
+          "n_sink": 134,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/api_fastapi/auth/managers/base_auth_manager.py",
+          "score": 394,
+          "n_sink": 109,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/fab/src/airflow/providers/fab/auth_manager/fab_auth_manager.py",
+          "score": 365,
+          "n_sink": 80,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/ui/openapi-gen/requests/types.gen.ts",
+          "score": 360,
+          "n_sink": 114,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/ui/openapi-gen/requests/services.gen.ts",
+          "score": 357,
+          "n_sink": 113,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/amazon/src/airflow/providers/amazon/aws/auth_manager/aws_auth_manager.py",
+          "score": 324,
+          "n_sink": 69,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/api_fastapi/auth/managers/simple/simple_auth_manager.py",
+          "score": 286,
+          "n_sink": 54,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

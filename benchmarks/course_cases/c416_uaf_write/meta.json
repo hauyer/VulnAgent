@@ -1,0 +1,12 @@
+{
+  "case_id": "c416_uaf_write",
+  "cwe_id": "CWE-416",
+  "title": "Write to freed heap allocation",
+  "family": "use_after_free",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "heap-use-after-free",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

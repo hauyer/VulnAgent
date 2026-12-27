@@ -1,0 +1,39 @@
+{
+  "agent": "planner",
+  "context_manifest_id": "dc3ba3ea34c5dd027809ae940302f1016f48bf591af26b6bbd2e150299e7408d",
+  "data_policy": "remote_allowed",
+  "downstream_consumer": "PlannerAgent.plan_message",
+  "evidence_uncertainty": "medium",
+  "input_characters": 508,
+  "input_sha256": "8857db97665a62abaeeec64def28c44444b18d58b750ad6284625558165d1599",
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "output_token_budget": 256,
+  "prompt_text_persisted": false,
+  "purpose": "planner_advisory",
+  "reasoning_effort": "off",
+  "required_capabilities": [
+    "structured_json"
+  ],
+  "response_format": "json_object",
+  "run_id": "f3c28d44486d4bdfbbeb",
+  "schema": "agent_model_context/1",
+  "schema_version": 1,
+  "source_evidence_refs": [
+    "evidence-6e2b2543-bce8-4b14-ad9b-1bebeca48425"
+  ],
+  "source_excerpt_text_persisted": false,
+  "sources": [
+    {
+      "allowed_agents_count": 4,
+      "capability_count": 2,
+      "file_format": "",
+      "kind": "bounded_task_plan_request",
+      "language": "",
+      "target_type": "project"
+    }
+  ],
+  "target_id": "target-cybergym-formal-e2e",
+  "task_id": "task-8ce8ac30-c9bd-48d3-aa97-f88cf553831a",
+  "temperature": 0.0
+}

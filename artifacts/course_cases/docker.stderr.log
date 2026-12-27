@@ -1,0 +1,16 @@
+/repo/artifacts/course_cases/container_run.sh: line 14:    16 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 26:    29 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 38:    42 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 50:    55 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 62:    68 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 74:    81 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 86:    94 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 98:   107 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 110:   120 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 122:   134 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 134:   147 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 146:   160 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 158:   173 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 170:   185 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 182:   198 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 194:   211 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1

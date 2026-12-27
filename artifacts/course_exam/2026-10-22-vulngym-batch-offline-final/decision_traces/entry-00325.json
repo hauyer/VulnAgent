@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00325",
+    "report_id": "GHSA-PH9W-R52H-28P7",
+    "project": "langflow-ai/langflow",
+    "vuln_title": "langflow download_profile_picture 路径穿越任意文件读取（CVE-2026-33497） - files.py",
+    "category": "路径穿越/目录遍历（Directory Traversal）",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "197ecb7a8d9e9b110485413720f3ce3bebdefd0437ed4dcd3c281c014460e697",
+      "bytes": 123992940
+    },
+    "static_scan": {
+      "n_files": 1512,
+      "top": [
+        {
+          "file": "src/backend/base/langflow/api/v2/files.py",
+          "score": 341,
+          "n_sink": 17,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/files.py",
+          "score": 309,
+          "n_sink": 10,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/mcp_projects.py",
+          "score": 185,
+          "n_sink": 7,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/endpoints.py",
+          "score": 169,
+          "n_sink": 3,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/voice_mode.py",
+          "score": 159,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/lfx/src/lfx/graph/graph/base.py",
+          "score": 147,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "src/lfx/src/lfx/custom/custom_component/component.py",
+          "score": 142,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/flows.py",
+          "score": 137,
+          "n_sink": 6,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

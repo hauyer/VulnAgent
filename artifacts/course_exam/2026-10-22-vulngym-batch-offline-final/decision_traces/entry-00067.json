@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00067",
+    "report_id": "GHSA-6QV9-48XG-FC7F",
+    "project": "langchain-core",
+    "vuln_title": "LangChain Template Injection via Attribute Access in Prompt Templates (GHSA-6qv9-48xg-fc7f) - mustache.py",
+    "category": "模板注入/服务端模板注入 (SSTI)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "28b57a5cb3f9e58a961b6f69d3e1103990c261b0ba534a52eb0f5b4f6beb4297",
+      "bytes": 16637926
+    },
+    "static_scan": {
+      "n_files": 1393,
+      "top": [
+        {
+          "file": "libs/core/langchain_core/runnables/base.py",
+          "score": 317,
+          "n_sink": 20,
+          "hint_tier": false
+        },
+        {
+          "file": "libs/core/langchain_core/utils/mustache.py",
+          "score": 219,
+          "n_sink": 13,
+          "hint_tier": true
+        },
+        {
+          "file": "libs/langchain_v1/langchain/agents/middleware/types.py",
+          "score": 192,
+          "n_sink": 18,
+          "hint_tier": false
+        },
+        {
+          "file": "libs/core/langchain_core/prompts/string.py",
+          "score": 147,
+          "n_sink": 42,
+          "hint_tier": false
+        },
+        {
+          "file": "libs/core/langchain_core/prompts/chat.py",
+          "score": 132,
+          "n_sink": 25,
+          "hint_tier": false
+        },
+        {
+          "file": "libs/standard-tests/langchain_tests/integration_tests/chat_models.py",
+          "score": 117,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "libs/langchain_v1/langchain/agents/factory.py",
+          "score": 116,
+          "n_sink": 10,
+          "hint_tier": false
+        },
+        {
+          "file": "libs/core/langchain_core/prompts/prompt.py",
+          "score": 115,
+          "n_sink": 18,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

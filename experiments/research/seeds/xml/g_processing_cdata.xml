@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="s.xsl"?>
+<root><!-- a comment --><a><![CDATA[<not>a tag &amp; data]]></a></a>
+<b>&lt;encoded&gt; &amp; &quot;q&quot;</b></root>

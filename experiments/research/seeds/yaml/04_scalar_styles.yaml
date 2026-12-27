@@ -1,0 +1,16 @@
+plain: hello world
+single: 'single quoted value'
+double: "double quoted value"
+literal: |
+  line one
+  line two
+  line three
+folded: >
+  this text is folded
+  into a single paragraph
+  with a trailing newline
+literal_strip: |-
+  no trailing newline
+literal_keep: |+
+  keeps all newlines
+

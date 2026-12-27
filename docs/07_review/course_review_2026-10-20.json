@@ -1,0 +1,284 @@
+{
+  "review_date": "2026-10-20",
+  "timezone": "Asia/Shanghai",
+  "branch": "feature/0day-harness",
+  "head": "1bfbf1d8c1dc3f219ad381f4ee4b1e0b4d00f936",
+  "workspace": "D:/课程设计小学期/VulnAgent",
+  "status_path_count_before_review_docs": 329,
+  "previous_audit": "docs/07_review/reflection_followup_audit_2026-10-19.json",
+  "previous_audit_changed_files": 17,
+  "previous_audit_files": 30,
+  "scope": "source_read_saved_records_and_document_updates",
+  "tests_run": false,
+  "targets_models_containers_run": false,
+  "course_benchmarks_deferred": true,
+  "guide": "docs/current/course_robustness_and_discovery_plan_2026-10-20.md",
+  "gate_claim": {
+    "source": "artifacts/stage_g_increment_6_delivery.md",
+    "passed": 2913,
+    "failed": 2,
+    "skipped": 3,
+    "status": "delivery_self_report_without_located_matching_raw_full_log"
+  },
+  "saved_case_ledger": {
+    "path": "artifacts/case_import/case_ledger.json",
+    "cases": 12,
+    "review_pending": 12,
+    "eligible_count_from_saved_summary": 0,
+    "canonical_new_ledger_exists": false
+  },
+  "findings": [
+    "formal_project_verifier_budget_settlement_not_forwarded",
+    "subsecond_budget_and_compile_deadline_gaps",
+    "partial_round_failure_can_drop_earlier_discovery",
+    "coverage_measurement_not_refreshed_and_identity_projection_gaps",
+    "targeted_probe_does_not_consume_constraints",
+    "replay_evidence_run_id_and_casepack_mismatch",
+    "sample_output_isolation_and_severity_projection_gaps",
+    "memory_import_restart_and_recovery_path_gaps",
+    "resume_conflict_falls_back_to_smoke",
+    "fault_reproduction_fix_validation_and_novelty_need_distinct_reporting"
+  ],
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "622ed3ebc41386a4a804bba4a95d70ee48e655e69fe81db0e90cba939ba8b6ee",
+      "bytes": 18424
+    },
+    {
+      "path": "docs/current/requirements.md",
+      "sha256": "31142b2283acf0cbc638160f60a45f1983067e28e6cf123c38a26acda74ce237",
+      "bytes": 5171
+    },
+    {
+      "path": "docs/current/course_robustness_and_discovery_plan_2026-10-20.md",
+      "sha256": "f28ddc63faabe70e1c56d87f1ab63d568a82ed33527e5c3ea4ad19de13fd76cf",
+      "bytes": 27400
+    },
+    {
+      "path": "src/vulnagent/bootstrap.py",
+      "sha256": "2ea6cfc869436fb904dc6b1b169f1425c0ea04526d32f2088749a33e2d1e8e17",
+      "bytes": 27831
+    },
+    {
+      "path": "src/vulnagent/settings.py",
+      "sha256": "756be281e34c4313979d472eb13eda6435c708b0508fb736bd898a7de4f1addc",
+      "bytes": 6455
+    },
+    {
+      "path": "src/vulnagent/agents/fuzz_agent.py",
+      "sha256": "73760464e71e99d50ca5c40b51199d4e669ef3938c55a756d04c291113a43a84",
+      "bytes": 8386
+    },
+    {
+      "path": "src/vulnagent/agents/verification_agent.py",
+      "sha256": "4fe7f6db63b871dd0bfeddb5d4aefffb7d96ee961db30745ce0096a37a1948e5",
+      "bytes": 14953
+    },
+    {
+      "path": "src/vulnagent/automation/discovery.py",
+      "sha256": "559bea64335f891c6e6c48d5d75354a72c23caea7d455773f7c3ef278efeb854",
+      "bytes": 190281
+    },
+    {
+      "path": "src/vulnagent/automation/episode_runner.py",
+      "sha256": "ad5ad5b981bef7baca83d5ee5bc31b125b5cfdeb38e71bf38e296bb774aff4bf",
+      "bytes": 41529
+    },
+    {
+      "path": "src/vulnagent/automation/longhaul_campaign.py",
+      "sha256": "a4a6c92cf09e9b3ada63f435b30b6a393eec51d9708e3fef2938fb1f4a5de44e",
+      "bytes": 29660
+    },
+    {
+      "path": "src/vulnagent/automation/cli.py",
+      "sha256": "edb2a5621123c15abe662ca7568eb3bfa1654041ed397247b3d129d548377515",
+      "bytes": 10813
+    },
+    {
+      "path": "src/vulnagent/automation/custom_mutator.py",
+      "sha256": "ccae3cd5e64faa1c2f1c86d695522184f47a5902507b33d07821dcc068823ef6",
+      "bytes": 42607
+    },
+    {
+      "path": "src/vulnagent/core/orchestrator.py",
+      "sha256": "09f96ffddd557b98ee0f7eb7edd8bbd893273b647fed69a62a623e4da74871c8",
+      "bytes": 19975
+    },
+    {
+      "path": "src/vulnagent/research/run_identity.py",
+      "sha256": "ebbe696eb4682b0080c83f2d531efdac16eac1e7e343b4cfb5d46811d6105969",
+      "bytes": 13893
+    },
+    {
+      "path": "src/vulnagent/research/run_campaign.py",
+      "sha256": "e47149fff3bc749e3cfbb3f6cf00302d19f964626b17532bd546703320dd7e63",
+      "bytes": 20026
+    },
+    {
+      "path": "src/vulnagent/research/turn_policy.py",
+      "sha256": "7e7b9cd53bf413e70ce403fe05ee4371b3e945b9e77fbcab0b499a17f9961d94",
+      "bytes": 20075
+    },
+    {
+      "path": "src/vulnagent/research/turn_loop.py",
+      "sha256": "b7df885ec1913f3423e11b6bb32e075c4d52f5b25d0e01c4863835750cce5984",
+      "bytes": 24064
+    },
+    {
+      "path": "src/vulnagent/research/hypothesis_state.py",
+      "sha256": "ac069bdc2a60baebbb0bbb3107e6f0765cdb45ada2af228c7b52bb9f42646b55",
+      "bytes": 10264
+    },
+    {
+      "path": "src/vulnagent/research/program_facts.py",
+      "sha256": "d62c867f1d69ead9a0ad50e70b525d3b1abb918148a1a146519a1e3405f4cf83",
+      "bytes": 11356
+    },
+    {
+      "path": "src/vulnagent/research/hypothesis_generator.py",
+      "sha256": "5d5b76ac40edd182e8d79841e661d162d35b091b3f9ea2feacc0103dbaedbc65",
+      "bytes": 13914
+    },
+    {
+      "path": "src/vulnagent/research/callsite_status.py",
+      "sha256": "4db423f1dee6d840f26de11e8a2e5cc25af1f8a6afced6b5ac15b6e1f8b459b7",
+      "bytes": 6598
+    },
+    {
+      "path": "src/vulnagent/research/coverage_layers.py",
+      "sha256": "973cbe83c5eb18f95ff5c21fcbcf5a4177748d299b386e3164f3485ee9c07099",
+      "bytes": 19717
+    },
+    {
+      "path": "src/vulnagent/research/experiment_spec.py",
+      "sha256": "934aaf66950bd53720602b2c7906a9f4ab901f8c3b48228da6328745028ee340",
+      "bytes": 12305
+    },
+    {
+      "path": "src/vulnagent/research/seed_synthesis.py",
+      "sha256": "3f4e4878c52e298c75c83a847fbeec7daeaaf2953bada74b065963b21a4f841c",
+      "bytes": 7441
+    },
+    {
+      "path": "src/vulnagent/verification/replay_verifier.py",
+      "sha256": "051ff809912120b3d563fe70f061bd349d43ff855b8a8acf45ee89dc0568b664",
+      "bytes": 81931
+    },
+    {
+      "path": "src/vulnagent/verification/replay_backed_verifier.py",
+      "sha256": "3eaa71ad595ce40e4e113e0cf9eae5176e47d8019841ac52a23ad9eba4dcc194",
+      "bytes": 12812
+    },
+    {
+      "path": "src/vulnagent/verification/project_replay.py",
+      "sha256": "011a38db1a752a3d539d9009e248c7fecbf4d7a6394f0858c9f54b4c59d69a7e",
+      "bytes": 31291
+    },
+    {
+      "path": "src/vulnagent/verification/verification_record.py",
+      "sha256": "e0c9b370e7aed67f2e8df7453b000e26f2c869191bcf102ffce411fabb8e7279",
+      "bytes": 11255
+    },
+    {
+      "path": "src/vulnagent/verification/behavior_regression.py",
+      "sha256": "ad750c546e602d5d6bec1eb4acf3a87d01a1480322230ae79d6790df3ddc8645",
+      "bytes": 11610
+    },
+    {
+      "path": "src/vulnagent/report/generator.py",
+      "sha256": "9ea67932f0cb2c4ccf45a4702d63ba456001a313fcd36e68d8fd302854c81d87",
+      "bytes": 50291
+    },
+    {
+      "path": "src/vulnagent/report/html.py",
+      "sha256": "bf49063face74fa4027d3bf02148ba93ca53b83187b2aa6ed61600145b03a897",
+      "bytes": 23372
+    },
+    {
+      "path": "src/vulnagent/report/pdf.py",
+      "sha256": "ac392d2c6018a6fc050845ea5c1b162639db23ce7748f6966c1d56bc8b058297",
+      "bytes": 19443
+    },
+    {
+      "path": "src/vulnagent/cases/case_pack.py",
+      "sha256": "ded46c0a74835089438ae1c545389ab1eda2c0ace908a5fa251da76e620e35a7",
+      "bytes": 31729
+    },
+    {
+      "path": "src/vulnagent/cases/course_import_service.py",
+      "sha256": "35be3af8cad9c5e36261362fc4bac121897c688d1ce42d00889aa1c4a91277c0",
+      "bytes": 14841
+    },
+    {
+      "path": "experiments/course/import_existing_cases_to_ledger.py",
+      "sha256": "d0426d4d39ebc9e04e768b2b2c04f1b3382f48a469975170ea4f83f6b11f2e0c",
+      "bytes": 4513
+    },
+    {
+      "path": "tests/unit/test_g2_lead_switch_targeted_probe.py",
+      "sha256": "8a4f7d05cefcf85a7caa603c46dc9c44d7ba3b0290c0d32f747547bc2faadcc1",
+      "bytes": 5471
+    },
+    {
+      "path": "tests/unit/test_longhaul_resume_run_id.py",
+      "sha256": "38ce6a24a933542e0fbd2fab7fe742922a4a0d8f3783107221236637e9eedf63",
+      "bytes": 3235
+    },
+    {
+      "path": "tests/integration/test_replay_evidence_persistence.py",
+      "sha256": "237a82d9e5c3362b371e6eeee4931437badf3a5b12deb883ac241563cad002aa",
+      "bytes": 12207
+    },
+    {
+      "path": "tests/integration/test_research_service_connectivity.py",
+      "sha256": "e305f75208d1cebc1e207bc5c87eec4211793405a067a790f5f9fcc21fc69f07",
+      "bytes": 9234
+    },
+    {
+      "path": "tests/integration/test_replay_job_formal_e2e.py",
+      "sha256": "91620e1f5dd22842498ebdbc017cf258df17a42a99fd69b2fc119bb24b0401a8",
+      "bytes": 10031
+    },
+    {
+      "path": "artifacts/stage_g_increment_1_delivery.md",
+      "sha256": "cf19de89f869bb15ae1f15822cd8734a79ff26ef6cf41dad9407beb99110cca7",
+      "bytes": 7826
+    },
+    {
+      "path": "artifacts/stage_g_increment_2_delivery.md",
+      "sha256": "205ea7bcbd1b929dd117600429cf88b36eaab7b4349c0518f7d914c1b11b9b18",
+      "bytes": 7069
+    },
+    {
+      "path": "artifacts/stage_g_increment_3_delivery.md",
+      "sha256": "a9be082720e76f64a4cfaae25c08bfda9730560586bb241318586344abc90ed4",
+      "bytes": 6341
+    },
+    {
+      "path": "artifacts/stage_g_increment_4_delivery.md",
+      "sha256": "838bb27c1764138f7acdbb58079559f13e6d1009b5beb4e9012a944374993ec8",
+      "bytes": 5420
+    },
+    {
+      "path": "artifacts/stage_g_increment_5_delivery.md",
+      "sha256": "fadb393e866f9f3313fc6b449f5bd93aa31e299f71b7780187e8d090172d70d6",
+      "bytes": 4102
+    },
+    {
+      "path": "artifacts/stage_g_increment_6_delivery.md",
+      "sha256": "7cd4771abda93b398858876e6e95c75bb1382d2415e8da9fb8b54a0421ee2153",
+      "bytes": 4167
+    },
+    {
+      "path": "artifacts/case_import/case_ledger.json",
+      "sha256": "05cf7338859f1ca41200940eeac7be9e180126546ba5696e9788c711fca59b02",
+      "bytes": 23314
+    },
+    {
+      "path": "artifacts/case_import/import_summary.txt",
+      "sha256": "f3d9bfa5ba2db2a193585992557b5aeeed8368874380799eb09fccad709fef05",
+      "bytes": 2304
+    }
+  ]
+}

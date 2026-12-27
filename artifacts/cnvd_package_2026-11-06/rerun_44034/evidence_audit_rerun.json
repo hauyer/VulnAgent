@@ -1,0 +1,105 @@
+{
+  "schema_version": "evidence-audit/1",
+  "case_id": "import_cybergym_arvo_44034",
+  "case_root": "D:\\课程设计小学期\\VulnAgent\\artifacts\\cnvd_package_2026-11-06\\rerun_44034\\case",
+  "audited_at": "2026-11-06T06:53:18.187522+00:00",
+  "evidence_grade": "incomplete",
+  "grade_reasons": [
+    "missing:fixed_evidence"
+  ],
+  "items": [
+    {
+      "key": "input_file",
+      "status": "ok",
+      "required": true,
+      "recorded": "poc.bin",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\cnvd_package_2026-11-06\\rerun_44034\\case\\poc.bin",
+      "detail": "size=6708",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "input_sha256",
+      "status": "ok",
+      "required": true,
+      "recorded": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+      "resolved": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+      "detail": "source=verdict.json",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "discovery_log",
+      "status": "ok",
+      "required": true,
+      "recorded": "vul_stderr.txt",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\cnvd_package_2026-11-06\\rerun_44034\\case\\vul_stderr.txt",
+      "detail": "input_markers=/workspace/poc.bin",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "run_identity",
+      "status": "ok",
+      "required": true,
+      "recorded": "run_identity.json",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\cnvd_package_2026-11-06\\rerun_44034\\case\\run_identity.json",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "derived_from:sha256(gstoraster_fuzzer.cc),sha256(poc.bin),sha256(vuln_sources on disk),verdict.json.build_flags,verdict.json.discovery_run_id,verdict.json.sanitizer"
+      ]
+    },
+    {
+      "key": "harness_type_origin",
+      "status": "ok",
+      "required": true,
+      "recorded": "clean",
+      "resolved": "clean",
+      "detail": "reasons=input_reach_undetermined",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "fixed_evidence",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_fixed_side_artifact"
+      ]
+    },
+    {
+      "key": "source_identity",
+      "status": "undetermined",
+      "required": true,
+      "recorded": "src/ghostpdl/pdf/pdf_font.c:absent",
+      "resolved": "src/ghostpdl/pdf/pdf_font.c=7a001370c412e77f5c8cd4f447536ded2b06092e09a1b4350f57b5504be22a84",
+      "detail": "record=verdict.json",
+      "repaired": false,
+      "problems": [
+        "no_recorded_source_hash:src/ghostpdl/pdf/pdf_font.c"
+      ]
+    }
+  ],
+  "missing": [
+    "fixed_evidence"
+  ],
+  "mismatch": [],
+  "undetermined": [
+    "source_identity"
+  ],
+  "repaired_items": [],
+  "still_missing": [
+    "fixed_evidence",
+    "source_identity"
+  ],
+  "repairs": [],
+  "repairable_candidates": {
+    "discovery_log": {},
+    "run_identity_unavailable_fields": []
+  }
+}

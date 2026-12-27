@@ -1,0 +1,112 @@
+Command: .\.venv\Scripts\python.exe -m pytest -q --basetemp=.pytest-tmp-modification-review
+The initial four progress dots were returned before capture; all later output and the final result follow.
+
+.................................................................... [  4%]
+..........F............................................................. [  8%]
+........................................................................ [ 12%]
+........................................................................ [ 16%]
+........................................................................ [ 20%]
+.................................s...................................... [ 24%]
+..s.....................................s............................... [ 29%]
+........................................................................ [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 41%]
+........................................................................ [ 45%]
+........................................................................ [ 49%]
+........................................................................ [ 53%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+........................................................................ [ 70%]
+........................................................................ [ 74%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+........................................................................ [ 87%]
+........................................................................ [ 91%]
+........................................................................ [ 95%]
+........................................................................ [ 99%]
+.......                                                                  [100%]
+================================== FAILURES ===================================
+__________ test_fuzz_boundary_has_no_uncontrolled_process_execution ___________
+
+    def test_fuzz_boundary_has_no_uncontrolled_process_execution() -> None:
+        forbidden_text = ("shell=True", "subprocess.run", "subprocess.Popen", "os.system")
+        violations: list[str] = []
+        for path in (SOURCE_ROOT / "fuzz").rglob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            if any(item in text for item in forbidden_text):
+                violations.append(str(path.relative_to(SOURCE_ROOT)))
+>       assert violations == []
+E       AssertionError: assert ['fuzz\\harne...r_adapter.py'] == []
+E         
+E         Left contains 2 more items, first extra item: 'fuzz\\harness_compiler.py'
+E         Use -v to get more diff
+
+tests\architecture\test_dependency_rules.py:272: AssertionError
+============================== warnings summary ===============================
+.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\�γ����Сѧ��\VulnAgent\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+tests/integration/test_blind_eval_closed_loop.py::test_blind_catalog_evaluates_end_to_end
+  D:\�γ����Сѧ��\VulnAgent\.venv\Lib\site-packages\_pytest\threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-64 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "D:\flask\miniconda\Lib\threading.py", line 1043, in _bootstrap_inner
+      self.run()
+      ~~~~~~~~^^
+    File "D:\flask\miniconda\Lib\threading.py", line 994, in run
+      self._target(*self._args, **self._kwargs)
+      ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "D:\flask\miniconda\Lib\subprocess.py", line 1615, in _readerthread
+      buffer.append(fh.read())
+                    ~~~~~~~^^
+  UnicodeDecodeError: 'gbk' codec can't decode byte 0xae in position 271: illegal multibyte sequence
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/integration/test_blind_eval_closed_loop.py::test_blind_catalog_evaluates_end_to_end
+  D:\�γ����Сѧ��\VulnAgent\.venv\Lib\site-packages\_pytest\threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-60 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "D:\flask\miniconda\Lib\threading.py", line 1043, in _bootstrap_inner
+      self.run()
+      ~~~~~~~~^^
+    File "D:\flask\miniconda\Lib\threading.py", line 994, in run
+      self._target(*self._args, **self._kwargs)
+      ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "D:\flask\miniconda\Lib\subprocess.py", line 1615, in _readerthread
+      buffer.append(fh.read())
+                    ~~~~~~~^^
+  UnicodeDecodeError: 'gbk' codec can't decode byte 0xae in position 271: illegal multibyte sequence
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/source_parser/test_project_importer.py::test_git_clone_works_when_explicitly_allowed
+  D:\�γ����Сѧ��\VulnAgent\.venv\Lib\site-packages\_pytest\threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-209 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "D:\flask\miniconda\Lib\threading.py", line 1043, in _bootstrap_inner
+      self.run()
+      ~~~~~~~~^^
+    File "D:\flask\miniconda\Lib\threading.py", line 994, in run
+      self._target(*self._args, **self._kwargs)
+      ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "D:\flask\miniconda\Lib\subprocess.py", line 1615, in _readerthread
+      buffer.append(fh.read())
+                    ~~~~~~~^^
+  UnicodeDecodeError: 'gbk' codec can't decode byte 0xae in position 27: illegal multibyte sequence
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/architecture/test_dependency_rules.py::test_fuzz_boundary_has_no_uncontrolled_process_execution
+1 failed, 1731 passed, 3 skipped, 4 warnings in 367.18s (0:06:07)
+

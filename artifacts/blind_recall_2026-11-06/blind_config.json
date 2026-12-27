@@ -1,0 +1,40 @@
+{
+  "aud": "AUD-26",
+  "kind": "blind_recall",
+  "note": "No ground-truth file, vulnerable filename, function name or line number is present in this config. Analysis ran before any answer was read.",
+  "cases": [
+    {
+      "id": "arvo-1972",
+      "source_dir": "artifacts/_blind_src_2026-11-06/libxml2",
+      "snapshot_id": "arvo-1972-e905f08123e4",
+      "entry_mode": "explicit",
+      "entries": ["LLVMFuzzerTestOneInput"],
+      "scope_files": null,
+      "macro_reads": null
+    },
+    {
+      "id": "arvo-65393",
+      "source_dir": "artifacts/_blind_src_2026-11-06/quickjs",
+      "snapshot_id": "arvo-65393-2ee6be705fde",
+      "entry_mode": "explicit",
+      "entries": ["LLVMFuzzerTestOneInput"],
+      "scope_files": null,
+      "macro_reads": null
+    }
+  ],
+  "caps": "TaintCaps() defaults (no override)",
+  "provenance": {
+    "images": {
+      "arvo-1972": "docker.1ms.run/n132/arvo:1972-vul",
+      "arvo-65393": "docker.1ms.run/n132/arvo:65393-vul"
+    },
+    "source_git": {
+      "libxml2": "e905f08123e4a6e7731549e6f09dadff4cab65bd (2016-06-26)",
+      "quickjs": "2ee6be705fde0eb68acec25915d2947de1207abb (2023-12-27)"
+    },
+    "fuzz_targets": {
+      "libxml2": "libxml2_xml_read_memory_fuzzer.cc (LLVMFuzzerTestOneInput -> xmlReadMemory)",
+      "quickjs": "fuzz_eval.c (LLVMFuzzerTestOneInput -> JS_Eval)"
+    }
+  }
+}

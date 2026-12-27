@@ -1,0 +1,8 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 18:13:47,555 INFO __main__: selected 17 candidate advisories
+所在位置 行:1 字符: 253
++ ... HXCV-268M"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 18:1...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 18:13:47,561 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===

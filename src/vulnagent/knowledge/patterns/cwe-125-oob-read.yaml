@@ -1,0 +1,24 @@
+﻿cwe: CWE-125
+name: 越界读（out-of-bounds read）
+languages: [c, cpp]
+surfaces: [反序列化, 字符串解析, 索引计算]
+code_smells:
+  - "索引由输入字段直接给出且未与长度比较"
+  - "读取长度大于已解析可用字节"
+  - "负数索引（有符号字段）"
+static_seeds:
+  - "codeql: array index from external data without bounds check"
+  - "codeql: memcpy read length exceeds available buffer"
+input_strategy: "长度前缀+索引结构；索引取 {0, len-1, len, 负数, 0x7fffffff}"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "AddressSanitizer: heap-buffer-overflow (read)"
+  - "AddressSanitizer: global-buffer-overflow (read)"
+triage_checklist:
+  - "读越界点是否在目标代码"
+  - "索引是否可由输入控制（回溯偏移）"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "索引插桩后定向 1 万次不越界"
+  - "入口已 clamp 索引"
+case_refs: []

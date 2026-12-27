@@ -1,0 +1,70 @@
+{
+  "case_id": "libmspack-2004-chmd",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\libmspack_longhaul_2026-10-15\\workspace\\src\\x10\\libmspack\\trunk",
+  "snapshot_id": "aud19-libmspack-2004-chmd",
+  "entry_mode": "all_in_scope",
+  "entry_count": 26,
+  "entries": [
+    "chmd_close",
+    "chmd_error",
+    "chmd_extract",
+    "chmd_fast_find",
+    "chmd_fast_open",
+    "chmd_init_decomp",
+    "chmd_open",
+    "chmd_read_headers",
+    "chmd_real_open",
+    "chmd_sys_write",
+    "mspack.chmd.chmd_close",
+    "mspack.chmd.chmd_error",
+    "mspack.chmd.chmd_extract",
+    "mspack.chmd.chmd_fast_find",
+    "mspack.chmd.chmd_fast_open",
+    "mspack.chmd.chmd_init_decomp",
+    "mspack.chmd.chmd_open",
+    "mspack.chmd.chmd_read_headers",
+    "mspack.chmd.chmd_real_open",
+    "mspack.chmd.chmd_sys_write",
+    "mspack.chmd.mspack_create_chm_decompressor",
+    "mspack.chmd.mspack_destroy_chm_decompressor",
+    "mspack.chmd.read_sys_file",
+    "mspack_create_chm_decompressor",
+    "mspack_destroy_chm_decompressor",
+    "read_sys_file"
+  ],
+  "scope_files": [
+    "mspack/chmd.c"
+  ],
+  "status": "no_path",
+  "reason": "",
+  "path_count": 0,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 13,
+    "steps": 0,
+    "paths": 0,
+    "global_flows": 71,
+    "scope_files": 1,
+    "scope_defined_functions": 13,
+    "unresolved_entry_names": 0
+  },
+  "elapsed_sec": 2.53,
+  "parser": "tree_sitter",
+  "ground_truth": {
+    "file": "mspack/chmd.c",
+    "line": 374,
+    "function": "chmd_read_headers"
+  },
+  "verdict": {
+    "verdict": "miss",
+    "counts": {
+      "exact": 0,
+      "function": 0,
+      "file": 0,
+      "miss": 0
+    },
+    "examples": {},
+    "sink_locations": {}
+  },
+  "ranking": "none: taint paths are a tuple ordered by path_id, not by priority; only set membership is reported"
+}

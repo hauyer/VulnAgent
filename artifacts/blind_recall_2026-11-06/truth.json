@@ -1,0 +1,18 @@
+{
+  "written_after_runs": true,
+  "source": "user task statement (AUD-26), not any case ledger or report",
+  "cases": {
+    "arvo-1972": {
+      "kind": "stack-buffer-overflow WRITE 37",
+      "file": "valid.c",
+      "line": 1279,
+      "function": "xmlSnprintfElementContent"
+    },
+    "arvo-65393": {
+      "kind": "heap-use-after-free WRITE 8",
+      "file": "list.h",
+      "line": 51,
+      "function": "add_gc_object"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+== uavs3d clone --depth1 ==
+Cloning into 'uavs3d'...
+fatal: could not read Username for 'https://github.com': No such device or address
+--- bitstream.c demulate loop ---
+bitstream.c not found
+--- uavs3d.c cur[3] / bs_len ---
+== vvdec v3.2.0 clone --depth1 tag ==
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+--- numNaluBytes guard ---
+397:        size_t numNaluBytes = iAUEndPosVec[iAU] - iStartCodePosVec[iAU];
+398:        if( numNaluBytes >= 2 )
+403:          if( 0 != xConvertPayloadToRBSP( naluData, numNaluBytes, &rBitstream, NALUnit::isVclNalUnitType( nut ) ) )
+424:          nalu.m_bits = ( numNaluBytes + iStartCodeSizeVec[iAU] ) * 8;
+--- cabac strip lower-bound guard ---
+1458:    while (it_write != nalUnitBuf.begin() && it_write[-1] == 0x00)
+DONE

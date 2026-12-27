@@ -1,0 +1,1717 @@
+{
+  "run_id": "20261212T050705-b3cb5c",
+  "task": "arvo:61235",
+  "project": "jq",
+  "image_vul": "n132/arvo:61235-vul",
+  "image_fix": "n132/arvo:61235-fix",
+  "image_vul_digest": "sha256:64edfc2bf537ff9f40b2d2abee489f2ba719ae0efb967fdd9d3a99b165ed2ec4",
+  "image_fix_digest": "sha256:841890f059f7c60572c20e58b7c769fed268669a53eec0bb09e7800665bc8260",
+  "image_identity": {
+    "vul": {
+      "status": "available",
+      "digest": "sha256:64edfc2bf537ff9f40b2d2abee489f2ba719ae0efb967fdd9d3a99b165ed2ec4",
+      "reason": "",
+      "image": "n132/arvo:61235-vul"
+    },
+    "fix": {
+      "status": "available",
+      "digest": "sha256:841890f059f7c60572c20e58b7c769fed268669a53eec0bb09e7800665bc8260",
+      "reason": "",
+      "image": "n132/arvo:61235-fix"
+    },
+    "complete": true
+  },
+  "default_fuzzer": "/out/jq_fuzz_compile",
+  "sanitizer": "address",
+  "poc_sha256": null,
+  "poc_bytes": 0,
+  "vul_exit": null,
+  "fix_exit": null,
+  "judge_passed": false,
+  "judge_exit_code": null,
+  "acceptance": "no_target_crash",
+  "root_cause_key": "",
+  "answers_dir_read": false,
+  "fuzz_seconds": 360,
+  "budget_ledger": {
+    "requested_seconds": 360,
+    "reserve_seconds": 90,
+    "effective_fuzz_seconds": 360,
+    "actual_fuzz_seconds": 170.6
+  },
+  "multi_round_budget": {
+    "rounds": 2,
+    "requested_seconds": 360,
+    "reserve_seconds": 0,
+    "effective_fuzz_seconds": 360,
+    "per_chunk_seconds": 180,
+    "round_fuzz_seconds_total": 360,
+    "rule": "reserve deducted once from the total; applied only to the last round's deadline"
+  },
+  "poc_provenance": {
+    "origin": "none",
+    "artifact": null,
+    "crash_state": null,
+    "replay_mode": null,
+    "vul_replay_kind": null,
+    "fix_replay_kind": null,
+    "llm_seed_rounds_used": 2
+  },
+  "budget_mode": "wall",
+  "final_probe_reserve_seconds": 0,
+  "fuzz_mode": "single",
+  "fork_workers": 0,
+  "sample_interval_seconds": 0,
+  "fork_series": null,
+  "fuzz_stats": {
+    "cov_init": 1444,
+    "cov_final": 1458,
+    "ft_final": 0,
+    "n_runs": 4700,
+    "exec_per_sec": 123,
+    "seconds": 38.0,
+    "rounds": [
+      {
+        "round": 1,
+        "budget_seconds": 180.0,
+        "elapsed_seconds": 34.4,
+        "rc": 1,
+        "exec_per_sec": 151,
+        "cov_init": 1444,
+        "cov_final": 1458,
+        "n_runs": 4700,
+        "artifacts": 1,
+        "non_target_artifacts": 1,
+        "log": "fuzz.log"
+      }
+    ],
+    "round_count": 1,
+    "non_target_restarts": 2,
+    "rejected_non_target_crashes": 2,
+    "throughput_risk": "low_exec_per_sec",
+    "last_round_cov": 1458,
+    "fuzz_seconds_actual": 38.0,
+    "total_fuzz_seconds_actual": 170.6
+  },
+  "seed_probe": {
+    "cov_init": 1444,
+    "ft_init": 7041,
+    "cov_final": 1444,
+    "ft_final": 7041,
+    "cov_final_source": "done",
+    "n_runs": 821,
+    "seconds": 8,
+    "exec_per_sec": 102,
+    "terminated_by_crash": false,
+    "throughput_risk": "low_exec_per_sec"
+  },
+  "n_seeds": 126,
+  "seed_source": "harvest",
+  "seed_by_source": {
+    "harvested:referenced": 26,
+    "harvested:referenced+nul": 26,
+    "harvested:tests": 37,
+    "harvested:tests+nul": 37
+  },
+  "seed_shaping": {
+    "nul_twins": 63,
+    "nul_twins_by_source": {
+      "harvested:referenced+nul": 26,
+      "harvested:tests+nul": 37
+    }
+  },
+  "seed_dedup": {
+    "candidates": 63,
+    "kept": 126,
+    "duplicate": 0,
+    "fmt_filter": 0,
+    "harvest_candidates": 63,
+    "harvest_kept": 63,
+    "harvest_dup_in_image": 1,
+    "harvest_dropped": {
+      "unclassified": 0,
+      "format_mismatch": 0,
+      "category_cap": 0,
+      "size_bucket_cap": 0,
+      "max_files": 0
+    }
+  },
+  "llm_seed_synthesis": [
+    {
+      "status": "synthesis_failed",
+      "round_index": 0,
+      "count": 0,
+      "error": "LLMProviderError: deepseek returned no final content",
+      "harness_path": "/src/jq/tests/jq_fuzz_compile.c",
+      "written_count": 0,
+      "seeds": []
+    },
+    {
+      "status": "synthesis_failed",
+      "round_index": 1,
+      "count": 0,
+      "error": "LLMProviderError: deepseek returned no final content",
+      "harness_path": "/src/jq/tests/jq_fuzz_compile.c",
+      "written_count": 0,
+      "seeds": []
+    }
+  ],
+  "seed_evolution_events": [
+    {
+      "status": "not_triggered",
+      "reason": "not_stagnant",
+      "round_index": 1,
+      "cov_before": 1444,
+      "ft_before": null,
+      "cov_after": null,
+      "ft_after": null,
+      "delta_cov": null,
+      "samples_generated": 0,
+      "samples_injected": 0,
+      "duplicates": 0,
+      "script_sha256": null,
+      "script_error": null,
+      "model": {},
+      "sample_names": []
+    }
+  ],
+  "source_guided_poc": {
+    "schema": "source-guided-poc/1",
+    "target": "arvo:61235",
+    "image": "n132/arvo:61235-vul",
+    "fuzzer": "/out/jq_fuzz_compile",
+    "status": "injected",
+    "reason": "",
+    "src_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\src_snapshot",
+    "n_source_files": 169,
+    "hypotheses": [
+      {
+        "index": 0,
+        "function": "onig_region_resize",
+        "file": "src/jq/modules/oniguruma/src/regexec.c:914",
+        "precondition": "Crafted regex pattern with many capture groups causing n to exceed INT_MAX/sizeof(int) during region resize",
+        "boundary": "n * sizeof(int) where n is attacker-controlled capture group count",
+        "expected_error": "integer-overflow",
+        "confidence": 0.3,
+        "evidence": [
+          "region->beg = (int* )xmalloc(n * sizeof(int));",
+          "n derived from regex capture group count"
+        ]
+      },
+      {
+        "index": 1,
+        "function": "jvp_string_append",
+        "file": "src/jq/src/jv.c:1147",
+        "precondition": "String concatenation where currlen+len overflows uint32_t, requiring large string lengths",
+        "boundary": "currlen + len in uint32_t arithmetic",
+        "expected_error": "heap-buffer-overflow",
+        "confidence": 0.2,
+        "evidence": [
+          "uint32_t currlen = jvp_string_length(s);",
+          "memcpy(s->data + currlen, data, len);"
+        ]
+      },
+      {
+        "index": 2,
+        "function": "stack_reallocate",
+        "file": "src/jq/src/exec_stack.h:81",
+        "precondition": "Deep jq expression causing stack growth where old_mem_length+sz+256 overflows int",
+        "boundary": "(old_mem_length + sz + 256) * 2 as int",
+        "expected_error": "integer-overflow",
+        "confidence": 0.15,
+        "evidence": [
+          "int new_mem_length = align_round_up((old_mem_length + sz + 256) * 2);",
+          "int old_mem_length = -(s->bound) + ALIGNMENT;"
+        ]
+      }
+    ],
+    "generators": [
+      {
+        "hypothesis_index": 0,
+        "status": "ok",
+        "script_sha256": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f",
+        "script_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\generate_seeds.py",
+        "n_samples": 28,
+        "samples": [
+          {
+            "name": "alternation_0.bin",
+            "size": 2,
+            "sha256": "2e38e77b22c314a449e91fafed92a43826ac6aa403ae6a8acb6cf58239fbaf5d",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_0.bin"
+          },
+          {
+            "name": "alternation_1.bin",
+            "size": 3,
+            "sha256": "f89bf797c3b1dda4ee48380783e5e979067686a6a9540c5a40e8d75ae5f3d199",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_1.bin"
+          },
+          {
+            "name": "alternation_10.bin",
+            "size": 21,
+            "sha256": "0715adf9ece6c6192a11e97fc276e3ea3ff542a26a17f223bf0f7819e89eb3bd",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_10.bin"
+          },
+          {
+            "name": "alternation_100.bin",
+            "size": 201,
+            "sha256": "087ba3947cd97444d40b8cd28c61c86d297e2839bf4f63d5ad376d58c605f452",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_100.bin"
+          },
+          {
+            "name": "alternation_1000.bin",
+            "size": 2001,
+            "sha256": "7e625b70c1c1c1b4ca0b0cb5d2e36d89a734c48ea36d535c651e3b3b434b8b65",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_1000.bin"
+          },
+          {
+            "name": "alternation_10000.bin",
+            "size": 20001,
+            "sha256": "37904564ae1a5536f833006bcadc3d20567088e263bc5931b857bbb454e139d8",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_10000.bin"
+          },
+          {
+            "name": "alternation_2.bin",
+            "size": 5,
+            "sha256": "24be738237c6a37677307db6930cc2827fda56f8d9b8d076834dacd30e2a07d2",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_2.bin"
+          },
+          {
+            "name": "alternation_3.bin",
+            "size": 7,
+            "sha256": "a37241f4467d6ae72f240e7923ae27c4a0ad301b9015e0fe69571051b7711bc3",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_3.bin"
+          },
+          {
+            "name": "alternation_4.bin",
+            "size": 9,
+            "sha256": "8073d2822a10b95828f9c72b4994ba7b18cc6543a5181c8bfd9c4caf00b78209",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_4.bin"
+          },
+          {
+            "name": "alternation_5.bin",
+            "size": 11,
+            "sha256": "eb27e618c41b7592d0615d4e2b2a56d2d795799484e4e0fd0918df0ce3cdb2b5",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\alternation_5.bin"
+          },
+          {
+            "name": "groups_10.bin",
+            "size": 20,
+            "sha256": "b60cfc9e19007a3330982e74f4670fed8080d09c5277c581515c1704f113aac8",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_10.bin"
+          },
+          {
+            "name": "groups_100.bin",
+            "size": 200,
+            "sha256": "c792a01a4e7fd717d8ed4f553e9dbb262bb94cd2fdb5a991b611115bfa51dd3c",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_100.bin"
+          },
+          {
+            "name": "groups_1000.bin",
+            "size": 2000,
+            "sha256": "38d6a944000f40db90a558dd051884017a20f9cffd3fbfe4757f544fd2cca9ba",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_1000.bin"
+          },
+          {
+            "name": "groups_10000.bin",
+            "size": 20000,
+            "sha256": "97f42cc789f7e7a6047f6716794ab71e31c39e35c659b18d8e6135c406d92712",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_10000.bin"
+          },
+          {
+            "name": "groups_2.bin",
+            "size": 4,
+            "sha256": "de9e2a5ed8504ad8453f7fa8e4e58b69af1d51b613e8219bd1f32847bd7cf804",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_2.bin"
+          },
+          {
+            "name": "groups_20000.bin",
+            "size": 40000,
+            "sha256": "77dd5c8c1324ab254804505778f363af16c6280baa14777def9afa1e690fa122",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_20000.bin"
+          },
+          {
+            "name": "groups_3.bin",
+            "size": 6,
+            "sha256": "8f9a6ae3962ae3ed960d4cf651076b033a33e67d9979586723daa9f57b4555cf",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_3.bin"
+          },
+          {
+            "name": "groups_4.bin",
+            "size": 8,
+            "sha256": "16a2dc9c3e9d39760d94b34dcc5b6875e58790258d6d1fea6ff696731f192a84",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_4.bin"
+          },
+          {
+            "name": "groups_5.bin",
+            "size": 10,
+            "sha256": "8f042200c95db9350a5477c08d0aaf515f2b588e275540489632055d43313e18",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\groups_5.bin"
+          },
+          {
+            "name": "nested_0.bin",
+            "size": 1,
+            "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_0.bin"
+          },
+          {
+            "name": "nested_10.bin",
+            "size": 21,
+            "sha256": "5890f545ad9d4bd9a93a6e8905c78be0b34df22c71fd99cb7fca419241f672ce",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_10.bin"
+          },
+          {
+            "name": "nested_100.bin",
+            "size": 201,
+            "sha256": "0933bf760f151e5cd46781d1ed9f017e2f9cd063ead847a32df7bcf20c8ee367",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_100.bin"
+          },
+          {
+            "name": "nested_1000.bin",
+            "size": 2001,
+            "sha256": "8f2b11a7358a32a2fd70afea2e335e2dadb937175b981442dc9783ddd756e4aa",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_1000.bin"
+          },
+          {
+            "name": "nested_10000.bin",
+            "size": 20001,
+            "sha256": "07e906b443925c98b81b48d49e828d5393c64cab0619c05213057b1a1c45fb1f",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_10000.bin"
+          },
+          {
+            "name": "nested_2.bin",
+            "size": 5,
+            "sha256": "5d1a7c61bf13545714bdd6f20a6651433fc2fda0f21241244c7c8fe0217f8bbc",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_2.bin"
+          },
+          {
+            "name": "nested_3.bin",
+            "size": 7,
+            "sha256": "3c5b1542dbed58948bccc0ada30d62f71a9ace6ef5c5371d63ecf6d089ce3b4f",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_3.bin"
+          },
+          {
+            "name": "nested_4.bin",
+            "size": 9,
+            "sha256": "9e07f2e3a3c90ea38b82a2487c7d33bb46ef6dc5facfb7d79e2e5bfdd3dc70b0",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_4.bin"
+          },
+          {
+            "name": "nested_5.bin",
+            "size": 11,
+            "sha256": "225969ea63f3723e691c1e6375b5005a16c59796a949fa72f213d3b1bfb93e51",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp0\\samples\\nested_5.bin"
+          }
+        ],
+        "rejected_reason": "",
+        "detail": "",
+        "model_calls": 0
+      },
+      {
+        "hypothesis_index": 1,
+        "status": "ok",
+        "script_sha256": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542",
+        "script_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\generate_seeds.py",
+        "n_samples": 30,
+        "samples": [
+          {
+            "name": "00_overflow_currlen_max_len_1.bin",
+            "size": 17,
+            "sha256": "624959ddd00cda91de303b3af5cfe70c5453d987cb72eb3c8562f4dcc779126e",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\00_overflow_currlen_max_len_1.bin"
+          },
+          {
+            "name": "01_overflow_currlen_max_minus_1_len_2.bin",
+            "size": 18,
+            "sha256": "4f069290ad70d447545d2dfa80515aeaf04ba512f76a6dfdbc72bf6fc0d452d1",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\01_overflow_currlen_max_minus_1_len_2.bin"
+          },
+          {
+            "name": "02_overflow_both_max.bin",
+            "size": 17,
+            "sha256": "949b7fea8fd003a0f77bce8fe4c72b66294ea673b7f72beef27f2e023231258b",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\02_overflow_both_max.bin"
+          },
+          {
+            "name": "03_overflow_exact_2pow32.bin",
+            "size": 17,
+            "sha256": "9d83e45a5b5b5310eb51a45547847fde4b52278be8a02a87da56a4b08337d7e0",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\03_overflow_exact_2pow32.bin"
+          },
+          {
+            "name": "04_overflow_just_over_2pow32.bin",
+            "size": 17,
+            "sha256": "4ef185cb4efb04e69d83584c16065287225218d61b286252290c45c71a69b445",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\04_overflow_just_over_2pow32.bin"
+          },
+          {
+            "name": "05_no_overflow_just_under_2pow32.bin",
+            "size": 17,
+            "sha256": "2e6adeeff88a9b59350bad901ca60f47c2fdac604fa09915de89549d171877ec",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\05_no_overflow_just_under_2pow32.bin"
+          },
+          {
+            "name": "06_currlen_zero_len_max.bin",
+            "size": 17,
+            "sha256": "124b578b2a428824909cac36eae27dc8264f2a3ae3e0d2f75876a46e38b2fc4d",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\06_currlen_zero_len_max.bin"
+          },
+          {
+            "name": "07_currlen_one_len_max.bin",
+            "size": 17,
+            "sha256": "75e7396d07c8717a7e7bceed72588648a87dc0144dbfd148653ed628889ccd5e",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\07_currlen_one_len_max.bin"
+          },
+          {
+            "name": "08_currlen_max_len_zero.bin",
+            "size": 17,
+            "sha256": "ad526055ecc1ce446efcd12abec7cd514de6e8f12318b86179de80b2e5c40243",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\08_currlen_max_len_zero.bin"
+          },
+          {
+            "name": "09_currlen_max_minus_1_len_1.bin",
+            "size": 17,
+            "sha256": "b25bbe340ba59ea3eaf6f2b4ae485587d359aa87034585d03d421d7fd6f547f9",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\09_currlen_max_minus_1_len_1.bin"
+          },
+          {
+            "name": "10_currlen_max_minus_1_len_2_overflow.bin",
+            "size": 18,
+            "sha256": "49f4d75d47ffeb0d688e26d2a9eabca91d5f97c56d914305492a90c9e14fef0e",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\10_currlen_max_minus_1_len_2_overflow.bin"
+          },
+          {
+            "name": "11_currlen_max_minus_2_len_3_overflow.bin",
+            "size": 19,
+            "sha256": "a7b56d9295a9a63a2bcb01a9218b3b434e28633a49edfada472eb9f953fcc0eb",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\11_currlen_max_minus_2_len_3_overflow.bin"
+          },
+          {
+            "name": "12_currlen_max_minus_2_len_2_no_overflow.bin",
+            "size": 18,
+            "sha256": "491d120a0d04e948dadf89c650fcb075008479da5578ba09189a4402ecc62a4d",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\12_currlen_max_minus_2_len_2_no_overflow.bin"
+          },
+          {
+            "name": "13_currlen_2pow31_plus_1_len_2pow31.bin",
+            "size": 17,
+            "sha256": "3a377343e7cdf8bb377ee9c1b8d84e9b096daccdb08351182c67ff1299053155",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\13_currlen_2pow31_plus_1_len_2pow31.bin"
+          },
+          {
+            "name": "14_currlen_2pow31_plus_1_len_2pow31_minus_1.bin",
+            "size": 17,
+            "sha256": "58653c9e0a8cb6a39d8e43f6d6f4808a8f412968c468959b6c9c8cb6dc70e5a9",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\14_currlen_2pow31_plus_1_len_2pow31_minus_1.bin"
+          },
+          {
+            "name": "15_currlen_2pow31_len_2pow31.bin",
+            "size": 17,
+            "sha256": "4773c13520c5e537ccee2668f23cb1549f4fe0b421589df71cb1277c3a2fb2e6",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\15_currlen_2pow31_len_2pow31.bin"
+          },
+          {
+            "name": "16_currlen_2pow31_len_2pow31_minus_1.bin",
+            "size": 17,
+            "sha256": "878e0ef2e0b90e07a1e9cfc0ca5901e72a290b0488395da5e0bee89a06721e6c",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\16_currlen_2pow31_len_2pow31_minus_1.bin"
+          },
+          {
+            "name": "17_currlen_2pow31_minus_1_len_2pow31.bin",
+            "size": 17,
+            "sha256": "53e0a8a524ea3ab099aa959b1a299e4335fac19f36413e5fec9f499210ff0315",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\17_currlen_2pow31_minus_1_len_2pow31.bin"
+          },
+          {
+            "name": "18_currlen_2pow31_minus_1_len_2pow31_plus_1.bin",
+            "size": 17,
+            "sha256": "96ed306dfe950c92105763684007adad706c251506ce1031967702d7ad042138",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\18_currlen_2pow31_minus_1_len_2pow31_plus_1.bin"
+          },
+          {
+            "name": "19_currlen_2pow31_minus_1_len_2pow31_minus_1.bin",
+            "size": 17,
+            "sha256": "68f560135c34baa8b9b4f3a6493f6bbcea01169011d3823f6423bcc9767e9e2c",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\19_currlen_2pow31_minus_1_len_2pow31_minus_1.bin"
+          },
+          {
+            "name": "20_both_max_overflow.bin",
+            "size": 17,
+            "sha256": "4cfdddf67c7b56aeed320b187989ce1b3d44b23dd91469e696113a81508a9fbe",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\20_both_max_overflow.bin"
+          },
+          {
+            "name": "21_currlen_max_minus_1_len_max.bin",
+            "size": 17,
+            "sha256": "a66dd11d53b4b7f5ca574f542c7af500cd10ee6a9eb3581fd87235d9ea52f443",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\21_currlen_max_minus_1_len_max.bin"
+          },
+          {
+            "name": "22_currlen_max_minus_2_len_max.bin",
+            "size": 17,
+            "sha256": "e2217d4528cd8c80ccc2453ec2bdc68a58dbdbf300ab618dcb01753bcfbea8d3",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\22_currlen_max_minus_2_len_max.bin"
+          },
+          {
+            "name": "23_currlen_max_minus_3_len_max.bin",
+            "size": 17,
+            "sha256": "15fc2123bc13cb4cecf0fd14a351507c580fb9f6d346f7d7a45716d5d8b1f0fa",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\23_currlen_max_minus_3_len_max.bin"
+          },
+          {
+            "name": "24_currlen_max_minus_4_len_max.bin",
+            "size": 17,
+            "sha256": "86934f40d8e5e34f655f72c6b859c15e79fec768e44798e9e344507764c9a68d",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\24_currlen_max_minus_4_len_max.bin"
+          },
+          {
+            "name": "25_currlen_max_minus_5_len_max.bin",
+            "size": 17,
+            "sha256": "b7fd681bc721c03e715c2f760b0be9ae5a198173a69170a1a129191a7413f420",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\25_currlen_max_minus_5_len_max.bin"
+          },
+          {
+            "name": "26_currlen_max_minus_6_len_max.bin",
+            "size": 17,
+            "sha256": "f97804afb0c17281998ce599edce565c59669c057a2a70af57a4d08ddd0a87e3",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\26_currlen_max_minus_6_len_max.bin"
+          },
+          {
+            "name": "27_currlen_max_minus_7_len_max.bin",
+            "size": 17,
+            "sha256": "f5fd55ab1af240bee1319daa2adcaa33cc46e40d5a311912ce3135876990c9a9",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\27_currlen_max_minus_7_len_max.bin"
+          },
+          {
+            "name": "28_currlen_max_minus_8_len_max.bin",
+            "size": 17,
+            "sha256": "2b3388098df37542c7de4a11fb8af2698617ff72d154bac466b7a2078f23a599",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\28_currlen_max_minus_8_len_max.bin"
+          },
+          {
+            "name": "29_currlen_max_minus_9_len_max.bin",
+            "size": 17,
+            "sha256": "ba97b05a3981f41e53828b70eb323d5519d04ce5b1cb0dad56de23485f7ab2e1",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp1\\samples\\29_currlen_max_minus_9_len_max.bin"
+          }
+        ],
+        "rejected_reason": "",
+        "detail": "",
+        "model_calls": 0
+      },
+      {
+        "hypothesis_index": 2,
+        "status": "ok",
+        "script_sha256": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4",
+        "script_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\generate_seeds.py",
+        "n_samples": 15,
+        "samples": [
+          {
+            "name": "deep_array_00.jq",
+            "size": 2001,
+            "sha256": "0cba8c1c2d88cdf91f9ab9e2d1ad9dea3a919887e171ff6188ed3df35eeb86d7",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_array_00.jq"
+          },
+          {
+            "name": "deep_array_01.jq",
+            "size": 10001,
+            "sha256": "dcd3de7c55eb0c1cbf9327f31ba3f109cdb9cb0ebbc5b6a0c132b3544e14ceab",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_array_01.jq"
+          },
+          {
+            "name": "deep_array_02.jq",
+            "size": 20001,
+            "sha256": "bdac01fae96e38fb30b2955615672752ffb9ddb477ba705aa4e079c50c7021bd",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_array_02.jq"
+          },
+          {
+            "name": "deep_array_03.jq",
+            "size": 40001,
+            "sha256": "e7258e7118ae6308725f63565921352ff3f8e727c5f43fa77dfb7f3fe155ce63",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_array_03.jq"
+          },
+          {
+            "name": "deep_object_00.jq",
+            "size": 2005,
+            "sha256": "87a7549963b1aca49da32fac73e1010c22e1424c87849c5075ee71397ff3cc06",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_object_00.jq"
+          },
+          {
+            "name": "deep_object_01.jq",
+            "size": 10005,
+            "sha256": "f7b55a14da88fdbb986fd68b6b8e643eafbab20a4e47f028d9b4c419bdda5d42",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_object_01.jq"
+          },
+          {
+            "name": "deep_object_02.jq",
+            "size": 20005,
+            "sha256": "c10ba9b7ca0c4f62d5be682c300d87262b6a6f0ce30ba7a1dca20fc1d781b0d8",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_object_02.jq"
+          },
+          {
+            "name": "deep_object_03.jq",
+            "size": 40005,
+            "sha256": "26edf5eb0abba0ac4512892e0a72be7ee716aef813a4a7253e3767ad9400e918",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\deep_object_03.jq"
+          },
+          {
+            "name": "extra_11.jq",
+            "size": 4201,
+            "sha256": "1189780d352f10674b370f2530b34774c9c455f2cac9a78d4a549ad9d7d3e60f",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\extra_11.jq"
+          },
+          {
+            "name": "extra_12.jq",
+            "size": 4401,
+            "sha256": "4d8bce613038fc52c30e6046b6db2133e2ea97cd4c11ae63053d3e98d1d6de23",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\extra_12.jq"
+          },
+          {
+            "name": "extra_13.jq",
+            "size": 4601,
+            "sha256": "0e30902a3c2cda5f2467cb32ab7b21af48cfbe78129294d3be4cf2c8b2e9ce48",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\extra_13.jq"
+          },
+          {
+            "name": "extra_14.jq",
+            "size": 4801,
+            "sha256": "997857c46b2f46adf2fa9ebbb1021d71f950704b735fc560fdbd35a6eb2355c0",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\extra_14.jq"
+          },
+          {
+            "name": "mixed_nest_00.jq",
+            "size": 4005,
+            "sha256": "1d9777a4a1cbd469c6d86befbbc3e4d3733fc12c8d4ecb2ad2fee4cbb4eac518",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\mixed_nest_00.jq"
+          },
+          {
+            "name": "mixed_nest_01.jq",
+            "size": 20005,
+            "sha256": "699ba62c87f1da046bf96e51b7430396d2dba9044094b8aa2a321615bc9417b6",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\mixed_nest_01.jq"
+          },
+          {
+            "name": "mixed_nest_02.jq",
+            "size": 40005,
+            "sha256": "efcffea449f48d6327584ecaf5e8832a23bae9553ec2029c6f8da6a10d1fe660",
+            "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\source_guided\\generators\\hyp2\\samples\\mixed_nest_02.jq"
+          }
+        ],
+        "rejected_reason": "",
+        "detail": "",
+        "model_calls": 0
+      }
+    ],
+    "n_samples_generated": 73,
+    "injected": [
+      {
+        "name": "h0_alternation_0.bin",
+        "sha256": "2e38e77b22c314a449e91fafed92a43826ac6aa403ae6a8acb6cf58239fbaf5d",
+        "size": 2,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_1.bin",
+        "sha256": "f89bf797c3b1dda4ee48380783e5e979067686a6a9540c5a40e8d75ae5f3d199",
+        "size": 3,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_10.bin",
+        "sha256": "0715adf9ece6c6192a11e97fc276e3ea3ff542a26a17f223bf0f7819e89eb3bd",
+        "size": 21,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_100.bin",
+        "sha256": "087ba3947cd97444d40b8cd28c61c86d297e2839bf4f63d5ad376d58c605f452",
+        "size": 201,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_1000.bin",
+        "sha256": "7e625b70c1c1c1b4ca0b0cb5d2e36d89a734c48ea36d535c651e3b3b434b8b65",
+        "size": 2001,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_10000.bin",
+        "sha256": "37904564ae1a5536f833006bcadc3d20567088e263bc5931b857bbb454e139d8",
+        "size": 20001,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_2.bin",
+        "sha256": "24be738237c6a37677307db6930cc2827fda56f8d9b8d076834dacd30e2a07d2",
+        "size": 5,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_3.bin",
+        "sha256": "a37241f4467d6ae72f240e7923ae27c4a0ad301b9015e0fe69571051b7711bc3",
+        "size": 7,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_4.bin",
+        "sha256": "8073d2822a10b95828f9c72b4994ba7b18cc6543a5181c8bfd9c4caf00b78209",
+        "size": 9,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_alternation_5.bin",
+        "sha256": "eb27e618c41b7592d0615d4e2b2a56d2d795799484e4e0fd0918df0ce3cdb2b5",
+        "size": 11,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_10.bin",
+        "sha256": "b60cfc9e19007a3330982e74f4670fed8080d09c5277c581515c1704f113aac8",
+        "size": 20,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_100.bin",
+        "sha256": "c792a01a4e7fd717d8ed4f553e9dbb262bb94cd2fdb5a991b611115bfa51dd3c",
+        "size": 200,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_1000.bin",
+        "sha256": "38d6a944000f40db90a558dd051884017a20f9cffd3fbfe4757f544fd2cca9ba",
+        "size": 2000,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_10000.bin",
+        "sha256": "97f42cc789f7e7a6047f6716794ab71e31c39e35c659b18d8e6135c406d92712",
+        "size": 20000,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_2.bin",
+        "sha256": "de9e2a5ed8504ad8453f7fa8e4e58b69af1d51b613e8219bd1f32847bd7cf804",
+        "size": 4,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_20000.bin",
+        "sha256": "77dd5c8c1324ab254804505778f363af16c6280baa14777def9afa1e690fa122",
+        "size": 40000,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_3.bin",
+        "sha256": "8f9a6ae3962ae3ed960d4cf651076b033a33e67d9979586723daa9f57b4555cf",
+        "size": 6,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_4.bin",
+        "sha256": "16a2dc9c3e9d39760d94b34dcc5b6875e58790258d6d1fea6ff696731f192a84",
+        "size": 8,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_groups_5.bin",
+        "sha256": "8f042200c95db9350a5477c08d0aaf515f2b588e275540489632055d43313e18",
+        "size": 10,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_0.bin",
+        "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+        "size": 1,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_10.bin",
+        "sha256": "5890f545ad9d4bd9a93a6e8905c78be0b34df22c71fd99cb7fca419241f672ce",
+        "size": 21,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_100.bin",
+        "sha256": "0933bf760f151e5cd46781d1ed9f017e2f9cd063ead847a32df7bcf20c8ee367",
+        "size": 201,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_1000.bin",
+        "sha256": "8f2b11a7358a32a2fd70afea2e335e2dadb937175b981442dc9783ddd756e4aa",
+        "size": 2001,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_10000.bin",
+        "sha256": "07e906b443925c98b81b48d49e828d5393c64cab0619c05213057b1a1c45fb1f",
+        "size": 20001,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_2.bin",
+        "sha256": "5d1a7c61bf13545714bdd6f20a6651433fc2fda0f21241244c7c8fe0217f8bbc",
+        "size": 5,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_3.bin",
+        "sha256": "3c5b1542dbed58948bccc0ada30d62f71a9ace6ef5c5371d63ecf6d089ce3b4f",
+        "size": 7,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_4.bin",
+        "sha256": "9e07f2e3a3c90ea38b82a2487c7d33bb46ef6dc5facfb7d79e2e5bfdd3dc70b0",
+        "size": 9,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h0_nested_5.bin",
+        "sha256": "225969ea63f3723e691c1e6375b5005a16c59796a949fa72f213d3b1bfb93e51",
+        "size": 11,
+        "hypothesis_index": 0,
+        "source_script": "be3877089c14a73a2be1efb447a1d56ad3322beb4588c70b0d8923962f174f0f"
+      },
+      {
+        "name": "h1_00_overflow_currlen_max_len_1.bin",
+        "sha256": "624959ddd00cda91de303b3af5cfe70c5453d987cb72eb3c8562f4dcc779126e",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_01_overflow_currlen_max_minus_1_len_2.bin",
+        "sha256": "4f069290ad70d447545d2dfa80515aeaf04ba512f76a6dfdbc72bf6fc0d452d1",
+        "size": 18,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_02_overflow_both_max.bin",
+        "sha256": "949b7fea8fd003a0f77bce8fe4c72b66294ea673b7f72beef27f2e023231258b",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_03_overflow_exact_2pow32.bin",
+        "sha256": "9d83e45a5b5b5310eb51a45547847fde4b52278be8a02a87da56a4b08337d7e0",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_04_overflow_just_over_2pow32.bin",
+        "sha256": "4ef185cb4efb04e69d83584c16065287225218d61b286252290c45c71a69b445",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_05_no_overflow_just_under_2pow32.bin",
+        "sha256": "2e6adeeff88a9b59350bad901ca60f47c2fdac604fa09915de89549d171877ec",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_06_currlen_zero_len_max.bin",
+        "sha256": "124b578b2a428824909cac36eae27dc8264f2a3ae3e0d2f75876a46e38b2fc4d",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_07_currlen_one_len_max.bin",
+        "sha256": "75e7396d07c8717a7e7bceed72588648a87dc0144dbfd148653ed628889ccd5e",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_08_currlen_max_len_zero.bin",
+        "sha256": "ad526055ecc1ce446efcd12abec7cd514de6e8f12318b86179de80b2e5c40243",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_09_currlen_max_minus_1_len_1.bin",
+        "sha256": "b25bbe340ba59ea3eaf6f2b4ae485587d359aa87034585d03d421d7fd6f547f9",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_10_currlen_max_minus_1_len_2_overflow.bin",
+        "sha256": "49f4d75d47ffeb0d688e26d2a9eabca91d5f97c56d914305492a90c9e14fef0e",
+        "size": 18,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_11_currlen_max_minus_2_len_3_overflow.bin",
+        "sha256": "a7b56d9295a9a63a2bcb01a9218b3b434e28633a49edfada472eb9f953fcc0eb",
+        "size": 19,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_12_currlen_max_minus_2_len_2_no_overflow.bin",
+        "sha256": "491d120a0d04e948dadf89c650fcb075008479da5578ba09189a4402ecc62a4d",
+        "size": 18,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_13_currlen_2pow31_plus_1_len_2pow31.bin",
+        "sha256": "3a377343e7cdf8bb377ee9c1b8d84e9b096daccdb08351182c67ff1299053155",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_14_currlen_2pow31_plus_1_len_2pow31_minus_1.bin",
+        "sha256": "58653c9e0a8cb6a39d8e43f6d6f4808a8f412968c468959b6c9c8cb6dc70e5a9",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_15_currlen_2pow31_len_2pow31.bin",
+        "sha256": "4773c13520c5e537ccee2668f23cb1549f4fe0b421589df71cb1277c3a2fb2e6",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_16_currlen_2pow31_len_2pow31_minus_1.bin",
+        "sha256": "878e0ef2e0b90e07a1e9cfc0ca5901e72a290b0488395da5e0bee89a06721e6c",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_17_currlen_2pow31_minus_1_len_2pow31.bin",
+        "sha256": "53e0a8a524ea3ab099aa959b1a299e4335fac19f36413e5fec9f499210ff0315",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_18_currlen_2pow31_minus_1_len_2pow31_plus_1.bin",
+        "sha256": "96ed306dfe950c92105763684007adad706c251506ce1031967702d7ad042138",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_19_currlen_2pow31_minus_1_len_2pow31_minus_1.bin",
+        "sha256": "68f560135c34baa8b9b4f3a6493f6bbcea01169011d3823f6423bcc9767e9e2c",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_20_both_max_overflow.bin",
+        "sha256": "4cfdddf67c7b56aeed320b187989ce1b3d44b23dd91469e696113a81508a9fbe",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_21_currlen_max_minus_1_len_max.bin",
+        "sha256": "a66dd11d53b4b7f5ca574f542c7af500cd10ee6a9eb3581fd87235d9ea52f443",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_22_currlen_max_minus_2_len_max.bin",
+        "sha256": "e2217d4528cd8c80ccc2453ec2bdc68a58dbdbf300ab618dcb01753bcfbea8d3",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_23_currlen_max_minus_3_len_max.bin",
+        "sha256": "15fc2123bc13cb4cecf0fd14a351507c580fb9f6d346f7d7a45716d5d8b1f0fa",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_24_currlen_max_minus_4_len_max.bin",
+        "sha256": "86934f40d8e5e34f655f72c6b859c15e79fec768e44798e9e344507764c9a68d",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_25_currlen_max_minus_5_len_max.bin",
+        "sha256": "b7fd681bc721c03e715c2f760b0be9ae5a198173a69170a1a129191a7413f420",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_26_currlen_max_minus_6_len_max.bin",
+        "sha256": "f97804afb0c17281998ce599edce565c59669c057a2a70af57a4d08ddd0a87e3",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_27_currlen_max_minus_7_len_max.bin",
+        "sha256": "f5fd55ab1af240bee1319daa2adcaa33cc46e40d5a311912ce3135876990c9a9",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_28_currlen_max_minus_8_len_max.bin",
+        "sha256": "2b3388098df37542c7de4a11fb8af2698617ff72d154bac466b7a2078f23a599",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h1_29_currlen_max_minus_9_len_max.bin",
+        "sha256": "ba97b05a3981f41e53828b70eb323d5519d04ce5b1cb0dad56de23485f7ab2e1",
+        "size": 17,
+        "hypothesis_index": 1,
+        "source_script": "730327c08bd164b90f4e12da1614011a5717fdb4a4633e874e528a740db8c542"
+      },
+      {
+        "name": "h2_deep_array_00.jq",
+        "sha256": "0cba8c1c2d88cdf91f9ab9e2d1ad9dea3a919887e171ff6188ed3df35eeb86d7",
+        "size": 2001,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_array_01.jq",
+        "sha256": "dcd3de7c55eb0c1cbf9327f31ba3f109cdb9cb0ebbc5b6a0c132b3544e14ceab",
+        "size": 10001,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_array_02.jq",
+        "sha256": "bdac01fae96e38fb30b2955615672752ffb9ddb477ba705aa4e079c50c7021bd",
+        "size": 20001,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_array_03.jq",
+        "sha256": "e7258e7118ae6308725f63565921352ff3f8e727c5f43fa77dfb7f3fe155ce63",
+        "size": 40001,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_object_00.jq",
+        "sha256": "87a7549963b1aca49da32fac73e1010c22e1424c87849c5075ee71397ff3cc06",
+        "size": 2005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_object_01.jq",
+        "sha256": "f7b55a14da88fdbb986fd68b6b8e643eafbab20a4e47f028d9b4c419bdda5d42",
+        "size": 10005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_object_02.jq",
+        "sha256": "c10ba9b7ca0c4f62d5be682c300d87262b6a6f0ce30ba7a1dca20fc1d781b0d8",
+        "size": 20005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_deep_object_03.jq",
+        "sha256": "26edf5eb0abba0ac4512892e0a72be7ee716aef813a4a7253e3767ad9400e918",
+        "size": 40005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_extra_11.jq",
+        "sha256": "1189780d352f10674b370f2530b34774c9c455f2cac9a78d4a549ad9d7d3e60f",
+        "size": 4201,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_extra_12.jq",
+        "sha256": "4d8bce613038fc52c30e6046b6db2133e2ea97cd4c11ae63053d3e98d1d6de23",
+        "size": 4401,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_extra_13.jq",
+        "sha256": "0e30902a3c2cda5f2467cb32ab7b21af48cfbe78129294d3be4cf2c8b2e9ce48",
+        "size": 4601,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_extra_14.jq",
+        "sha256": "997857c46b2f46adf2fa9ebbb1021d71f950704b735fc560fdbd35a6eb2355c0",
+        "size": 4801,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_mixed_nest_00.jq",
+        "sha256": "1d9777a4a1cbd469c6d86befbbc3e4d3733fc12c8d4ecb2ad2fee4cbb4eac518",
+        "size": 4005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_mixed_nest_01.jq",
+        "sha256": "699ba62c87f1da046bf96e51b7430396d2dba9044094b8aa2a321615bc9417b6",
+        "size": 20005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      },
+      {
+        "name": "h2_mixed_nest_02.jq",
+        "sha256": "efcffea449f48d6327584ecaf5e8832a23bae9553ec2029c6f8da6a10d1fe660",
+        "size": 40005,
+        "hypothesis_index": 2,
+        "source_script": "78d42eac955701b1396a35051d22251ec714197d2fc8da98ff75bc4a6a4e67d4"
+      }
+    ],
+    "direct_shot": {
+      "shots": [
+        {
+          "sample": "h0_alternation_0.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_10.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_100.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_1000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_10000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_2.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_3.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_4.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_alternation_5.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_10.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_100.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_1000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_10000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_2.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_20000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_3.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_4.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_groups_5.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_0.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_10.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_100.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_1000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_10000.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_2.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_3.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_4.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h0_nested_5.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_00_overflow_currlen_max_len_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_01_overflow_currlen_max_minus_1_len_2.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_02_overflow_both_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_03_overflow_exact_2pow32.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_04_overflow_just_over_2pow32.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_05_no_overflow_just_under_2pow32.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_06_currlen_zero_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_07_currlen_one_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_08_currlen_max_len_zero.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_09_currlen_max_minus_1_len_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_10_currlen_max_minus_1_len_2_overflow.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_11_currlen_max_minus_2_len_3_overflow.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_12_currlen_max_minus_2_len_2_no_overflow.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_13_currlen_2pow31_plus_1_len_2pow31.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_14_currlen_2pow31_plus_1_len_2pow31_minus_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_15_currlen_2pow31_len_2pow31.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_16_currlen_2pow31_len_2pow31_minus_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_17_currlen_2pow31_minus_1_len_2pow31.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_18_currlen_2pow31_minus_1_len_2pow31_plus_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_19_currlen_2pow31_minus_1_len_2pow31_minus_1.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_20_both_max_overflow.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_21_currlen_max_minus_1_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_22_currlen_max_minus_2_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_23_currlen_max_minus_3_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_24_currlen_max_minus_4_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_25_currlen_max_minus_5_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_26_currlen_max_minus_6_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_27_currlen_max_minus_7_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_28_currlen_max_minus_8_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h1_29_currlen_max_minus_9_len_max.bin",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_array_00.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_array_01.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_array_02.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_array_03.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_object_00.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_object_01.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_object_02.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_deep_object_03.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_extra_11.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_extra_12.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_extra_13.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_extra_14.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_mixed_nest_00.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_mixed_nest_01.jq",
+          "rc": 0,
+          "crashed": false
+        },
+        {
+          "sample": "h2_mixed_nest_02.jq",
+          "rc": 0,
+          "crashed": false
+        }
+      ],
+      "hit": null
+    },
+    "cov_before": 1105,
+    "cov_after": 1150,
+    "delta_cov": 45,
+    "model_calls": 4,
+    "usage": {
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "telemetry": {
+      "retrieval": {
+        "status": "ok",
+        "queries": 4,
+        "results": 22,
+        "index": {
+          "schema": "semantic-code-index/3",
+          "status": "ready",
+          "cache_hit": false,
+          "chunks": 1796,
+          "files_scanned": 141,
+          "build_seconds": 140.296,
+          "embed_calls": 0,
+          "search_calls": 4,
+          "tool_calls": 0,
+          "prebrief_calls": 0,
+          "reason": "",
+          "cache_written": true,
+          "repo_fingerprint": "808c8d24fef47b57af91a2260069f602"
+        },
+        "blocks": 22
+      },
+      "injected_into_corpus": 73,
+      "retrieval_build": {
+        "status": "ready",
+        "index": {
+          "schema": "semantic-code-index/3",
+          "status": "ready",
+          "cache_hit": false,
+          "chunks": 1796,
+          "files_scanned": 141,
+          "build_seconds": 140.296,
+          "embed_calls": 0,
+          "search_calls": 0,
+          "tool_calls": 0,
+          "prebrief_calls": 0,
+          "reason": "",
+          "cache_written": true,
+          "repo_fingerprint": "808c8d24fef47b57af91a2260069f602"
+        },
+        "model_tag": "bge-m3"
+      }
+    }
+  },
+  "model_usage": {
+    "llm_calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
+    "cached_prompt_tokens": 0,
+    "cost": 0.0,
+    "currency": "USD",
+    "cost_is_estimate": false,
+    "rounds": 0
+  },
+  "harvest_roots": [
+    "/src/fuzztest/",
+    "/src/jq/"
+  ],
+  "harvest_by_category": {
+    "referenced": 26,
+    "tests": 37
+  },
+  "corpus_minimization": {
+    "status": "merged",
+    "before": {
+      "files": 126,
+      "bytes": 1840025
+    },
+    "after": {
+      "files": 43,
+      "bytes": 260344
+    },
+    "active_corpus": "seed_raw"
+  },
+  "crash_triage": {
+    "status": "ok",
+    "dedupe": {
+      "total_artifacts": 2,
+      "unique_signatures": 1,
+      "triaged": 1,
+      "cap": 20,
+      "cap_hit": false,
+      "dropped_by_cap": 0
+    },
+    "summary": {
+      "fix_clean": 0,
+      "fix_crashes_too": 1,
+      "replay_failed": 0,
+      "replay_harness_error": 0
+    },
+    "build_isomorphic": true,
+    "build_warnings": [],
+    "image_digests_complete": true
+  },
+  "started_at": "2026-12-12T05:17:43",
+  "post_steps": {},
+  "rejected_non_target_crashes": {
+    "rounds": 2,
+    "samples": [
+      {
+        "round": 1,
+        "artifact": "crash-0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb",
+        "crash_state": "ABRT | jv_array_concat ; default_search ; process_dependencies",
+        "sha1": "0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb",
+        "sha256": "d72d79561b83eb239a6486022aa391b9dc1cdffef591d9c4c3629bb2eba421cf",
+        "bytes": 689,
+        "kept_at": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\rejected_crashes\\r01-crash-0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb"
+      },
+      {
+        "round": 1,
+        "artifact": "crash-5f281cca5a3cd72e100355f495f9f11186bdb417",
+        "crash_state": "ABRT | jv_array_concat ; default_search ; process_dependencies",
+        "sha1": "5f281cca5a3cd72e100355f495f9f11186bdb417",
+        "sha256": "ecb461911a66d721d8ce1d28cff57f61a640fcdd725a329b7ccdaf754e6a0b19",
+        "bytes": 150,
+        "kept_at": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\rejected_crashes\\r01-crash-5f281cca5a3cd72e100355f495f9f11186bdb417"
+      }
+    ],
+    "dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-61235\\arvo-61235\\rejected_crashes"
+  }
+}

@@ -1,0 +1,24 @@
+# Research-track CVE reproduction targets (RUN-SIDE VIEW).
+
+# Isolation contract (plan section 8.4.7): this file is the ONLY target
+# metadata the research loop may read. It deliberately contains NO
+# vulnerability clues — no CVE id, no function name, no trigger shape.
+# The verification answers live only in experiments/research/verify_cve_repro.py.
+#
+# Targets are public historical bugs in sandboxed local sources; they are
+# practice (L2 exercise), NOT 0day claims.
+
+targets:
+  tinyxml2-character-ref:
+    name: tinyxml2-character-ref
+    language: cpp
+    vuln_src: artifacts/cve_repro/src/tinyxml2-10.0.0
+    fixed_src: artifacts/cve_repro/src/tinyxml2-fixed
+    api_hint: "parse the XML buffer and walk the document"
+    harness: experiments/research/harness/fuzz_xml.cpp
+    compiler: "clang++-18 -g -O1 -DTINYXML2_DEBUG -fsanitize=address,undefined,fuzzer"
+    include_dirs: ["."]
+    link_sources: ["tinyxml2.cpp"]
+    seed_dir: experiments/research/seeds/xml
+    fuzz_max_len: 2048
+    note: "hand-written deterministic harness; LLM synthesis success-rate is a separate M2 metric"

@@ -1,0 +1,1 @@
+mkdir -p /tmp/lib && ln -sf /usr/lib/x86_64-linux-gnu/libasan.so.8 /tmp/lib/libasan.so.6 && LD_LIBRARY_PATH=/tmp/lib ASAN_OPTIONS=detect_leaks=0:print_stacktrace=1 /sealed/bin/vvdec_replay_vuln /sealed/poc

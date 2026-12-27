@@ -1,0 +1,150 @@
+{
+  "context_identity": {
+    "commit": "50cd76d8a3f2fc06d1a5af63840abd3d7a1bcd02",
+    "entry_id": "entry-00437",
+    "repo_url": "https://github.com/paperclipai/paperclip",
+    "report_id": "GHSA-265W-RF2W-CJH4",
+    "run_id": "20261028T114602-738ddf",
+    "snapshot_method": "codeload_tarball",
+    "snapshot_sha256": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9"
+  },
+  "context_manifest_id": "1b0ef68c4cb337868b138ba8fd425dfc3b2edf6e5db430ef8271467cbc50c185",
+  "files_considered": 6,
+  "files_omitted": [
+    {
+      "file": "server/src/routes/issues.ts",
+      "reason": "prompt_character_budget"
+    }
+  ],
+  "files_selected": [
+    {
+      "file": "server/src/routes/agents.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 250,
+          "start_line": 206
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 2259,
+      "rank": 1,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 195,
+        "sink_line_count": 0,
+        "source_line_count": 150
+      },
+      "sha256": "5dc9901fddaf1c305a1272fcb305d01270e516dc34cb467ef158cda12a9ed507",
+      "shown_line_count": 45,
+      "status": "read",
+      "total_lines": 2514
+    },
+    {
+      "file": "server/src/routes/execution-workspaces.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 65,
+          "start_line": 25
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 1927,
+      "rank": 2,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 42,
+        "sink_line_count": 0,
+        "source_line_count": 30
+      },
+      "sha256": "e13967245b11c3090180c8a215841fffb12a560ec06f86b5b1566eb1aff9b308",
+      "shown_line_count": 41,
+      "status": "read",
+      "total_lines": 592
+    },
+    {
+      "file": "server/src/__tests__/execution-workspaces-service.test.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 9,
+          "start_line": 1
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 460,
+      "rank": 3,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 21,
+        "sink_line_count": 1,
+        "source_line_count": 0
+      },
+      "sha256": "481d2ba092cb9fcd596337b586bdbe930bef2a8a381d72238ca5e29c16b75e8c",
+      "shown_line_count": 9,
+      "status": "read",
+      "total_lines": 461
+    },
+    {
+      "file": "server/src/services/execution-workspaces.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 9,
+          "start_line": 1
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 528,
+      "rank": 4,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 21,
+        "sink_line_count": 1,
+        "source_line_count": 0
+      },
+      "sha256": "a394b6ac3660868f813b5c666d648025d725b0e59854ccde0ea9be5e5947975d",
+      "shown_line_count": 9,
+      "status": "read",
+      "total_lines": 698
+    },
+    {
+      "file": "ui/src/pages/ExecutionWorkspaceDetail.tsx",
+      "included_line_ranges": [
+        {
+          "end_line": 447,
+          "start_line": 420
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 1653,
+      "rank": 5,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 16,
+        "sink_line_count": 0,
+        "source_line_count": 4
+      },
+      "sha256": "f6b661462cf766e7f1293aa52902a2abdde689905437d19d84c59ac151702efa",
+      "shown_line_count": 28,
+      "status": "read",
+      "total_lines": 945
+    }
+  ],
+  "input_token_budget": null,
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "max_files": 6,
+  "max_user_prompt_characters": 9000,
+  "prompt_template_version": "course_vulngym_localization/2",
+  "public_input_sha256": "445798bcec50f799634e4ea08d9bf0531c6b51e8704ff3aa6a87217177118a55",
+  "ranked_files_not_considered": 94,
+  "schema": "vulngym_localization_context/1",
+  "schema_version": 1,
+  "source_excerpt_text_persisted": false,
+  "system_prompt_sha256": "11c6d9220739ec67cbb0e9f7e9338998a5c05deb5a2d2005c49e958edea5a169",
+  "user_prompt_characters": 7030,
+  "user_prompt_sha256": "0b3de9d7c6ac0980099c5b2045dd39315a0774b05594a3dda830d0c8aae810cf"
+}

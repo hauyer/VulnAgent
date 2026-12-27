@@ -16,7 +16,8 @@ from inspect import iscoroutinefunction
 import re
 from typing import Any
 
-from .errors import ToolRegistrationError
+from .errors import ToolExecutionError, ToolRegistrationError
+from .feedback import CompactFeedback, FeedbackPolicy
 
 
 ToolCallable = Callable[..., Awaitable[Any]]
@@ -36,6 +37,7 @@ class ToolSpec:
     adapter: ToolCallable
     owner: str
     capability_type: str
+    input_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         """Validate capability metadata during application bootstrap."""
@@ -100,8 +102,34 @@ class ToolSpec:
 class ToolRegistry:
     """Resolve logical capabilities without exposing concrete providers."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        feedback_policy: FeedbackPolicy | None = None,
+    ) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self.feedback_policy = feedback_policy or FeedbackPolicy()
+
+    async def invoke(
+        self,
+        name: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> CompactFeedback:
+        """Run one logical capability with ACI-style compact feedback.
+
+        Long results are shortened to a head + artifact path; failures raise
+        ``ToolExecutionError`` carrying an actionable recovery hint instead
+        of raw exception text.
+        """
+        tool = self.get(name)
+        try:
+            raw = await tool.adapter(*args, **kwargs)
+        except Exception as exc:
+            raise ToolExecutionError(
+                name,
+                self.feedback_policy.recovery_hint(exc),
+            ) from exc
+        return self.feedback_policy.compact(raw, label=name)
 
     def register(
         self,
@@ -204,6 +232,26 @@ class ToolRegistry:
         """Return a defensive copy of the internal registry."""
 
         return dict(self._tools)
+
+    def to_interactive_tools(
+        self,
+        names: Iterable[str] | None = None,
+    ) -> tuple[dict[str, ToolCallable], dict[str, str], dict[str, dict[str, Any]]]:
+        """Project registered tools into ``(callables, descriptions, schemas)`` for InteractiveAgentLoop."""
+        selected = (
+            [self.get(name) for name in names]
+            if names is not None
+            else list(self._tools.values())
+        )
+        callables: dict[str, ToolCallable] = {}
+        descriptions: dict[str, str] = {}
+        schemas: dict[str, dict[str, Any]] = {}
+        for spec in selected:
+            callables[spec.name] = spec.adapter
+            descriptions[spec.name] = spec.description
+            if isinstance(spec.input_schema, dict):
+                schemas[spec.name] = dict(spec.input_schema)
+        return callables, descriptions, schemas
 
     def __contains__(
         self,

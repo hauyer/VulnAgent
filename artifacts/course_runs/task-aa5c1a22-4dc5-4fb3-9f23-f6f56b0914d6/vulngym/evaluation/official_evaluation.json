@@ -1,0 +1,93 @@
+{
+  "schema": "vulngym-task-evaluation/1",
+  "evaluation_state": "scored",
+  "target": {
+    "repo_url": "https://github.com/nltk/nltk",
+    "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e"
+  },
+  "selected_entry_count": 1,
+  "evaluator": "D:\\课程设计小学期\\VulnAgent\\vendor\\VulnGym\\examples\\evaluate.py",
+  "evaluator_sha256": "2939fb1054321584d06a5e77a5b53189d9fc90dbf319189426a9e598aaa0891d",
+  "entries": "D:\\课程设计小学期\\VulnAgent\\vendor\\VulnGym\\data\\entries.jsonl",
+  "entries_sha256": "9ded65a097cceed1bf456fe2182f9f68a11e70e41f109d400ac722fcf4daedae",
+  "line_tolerance": 5,
+  "ground_truth_read_after_discovery": true,
+  "official_report": {
+    "config": {
+      "line_tolerance": 5,
+      "match_path": "normalized_exact",
+      "direction": "strict",
+      "line_zero_policy": "skip"
+    },
+    "totals": {
+      "ground_truth_entries": 1,
+      "skipped_entries_line_zero": 0,
+      "usable_entries": 1,
+      "usable_advisories": 1,
+      "findings": 2
+    },
+    "recall": {
+      "advisory_level": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      },
+      "entry_level": {
+        "numerator": 1,
+        "denominator": 1,
+        "value": 1.0
+      }
+    },
+    "advisories": [
+      {
+        "report_id": "GHSA-JM6W-M3J8-898G",
+        "num_usable_entries": 1,
+        "matched_entries": [
+          "entry-00319"
+        ],
+        "all_usable_entries": [
+          "entry-00319"
+        ],
+        "covered": true
+      }
+    ],
+    "findings": [
+      {
+        "index": 0,
+        "finding_id": "exam-nltk-40d0bc1d-0",
+        "repo_url": "https://github.com/nltk/nltk",
+        "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+        "entry_point": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84
+        },
+        "critical_operation": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 93
+        },
+        "matched_entry_ids": [
+          "entry-00319"
+        ],
+        "matched_report_ids": [
+          "GHSA-JM6W-M3J8-898G"
+        ]
+      },
+      {
+        "index": 1,
+        "finding_id": "exam-nltk-40d0bc1d-4",
+        "repo_url": "https://github.com/nltk/nltk",
+        "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+        "entry_point": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84
+        },
+        "critical_operation": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 110
+        },
+        "matched_entry_ids": [],
+        "matched_report_ids": []
+      }
+    ]
+  }
+}

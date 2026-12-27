@@ -1,0 +1,9 @@
+{
+  "raw_count": 65,
+  "filtered_count": 3,
+  "filtered": [
+    "cJSON.c:suffix_object",
+    "cJSON.c:skip_oneline_comment",
+    "cJSON.c:skip_multiline_comment"
+  ]
+}

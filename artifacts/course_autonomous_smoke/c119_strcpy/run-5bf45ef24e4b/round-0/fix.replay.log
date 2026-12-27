@@ -1,0 +1,11 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 2745557975
+INFO: Loaded 1 modules   (21 inline 8-bit counters): 21 [0x5b9e2690cfd0, 0x5b9e2690cfe5), 
+INFO: Loaded 1 PC tables (21 PCs): 21 [0x5b9e2690cfe8,0x5b9e2690d138), 
+/workspace/round-0/fix_build/target: Running 1 inputs 1 time(s) each.
+Running: /workspace/round-0/fuzz/artifacts/crash-2d730ed1bcf38a2f7c73ed2be36993957b214d95
+Executed /workspace/round-0/fuzz/artifacts/crash-2d730ed1bcf38a2f7c73ed2be36993957b214d95 in 5 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***

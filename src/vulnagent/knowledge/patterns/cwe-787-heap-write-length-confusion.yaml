@@ -1,0 +1,25 @@
+cwe: CWE-787
+name: 长度字段与剩余字节不一致导致的堆越界写
+languages: [c, cpp]
+surfaces: [反序列化, 分块解析, 文件格式, 网络协议]
+code_smells:
+  - "长度字段经文件/网络读入后未与剩余缓冲区大小比较即进入 memcpy/memmove/write"
+  - "有符号长度字段未检查负值即作为拷贝长度"
+  - "chunk 头声明的 payload 长度大于实际剩余字节"
+static_seeds:
+  - "codeql: taint from length field to memcpy/memmove without bounds guard"
+  - "codeql: pointer arithmetic using field-supplied offset"
+harness_template_ref: templates/harness/fuzz_length_prefixed_chunk.cpp
+input_strategy: "按长度前缀结构生成；优先 {len=remaining+1, len=-1, len=0xffff, len=0x7fffffff}"
+expected_faults:
+  - "AddressSanitizer: heap-buffer-overflow (write)"
+  - "AddressSanitizer: stack-buffer-overflow"
+triage_checklist:
+  - "崩溃栈是否落在目标代码而非 harness"
+  - "长度字段是否可控（回溯到 fuzz 输入字节偏移）"
+  - "修复版同输入是否 clean"
+falsification_hints:
+  - "边界断言插桩后 1 万次定向输入不触发"
+  - "长度在入口被 clamp 到剩余字节"
+case_refs:
+  - "仅引用公开模式案例，禁止引用持出目标答案"

@@ -1,5 +1,7 @@
 # VulnAgent 九人并行开发与模块责任划分
 
+> 历史 V0.1 分工记录，不再单独作为当前 Owner 权威表。当前跨模块规则见 [AGENTS.md §21](../../AGENTS.md)，具体边界以现行代码、接口和团队实际分工核对。
+
 本文件是 V0.1 九人 Owner 边界的权威说明。具体依赖约束见 `docs/01_architecture/module_boundaries.md`，机器可执行守卫见 `tests/architecture/`。
 
 ## 共同规则

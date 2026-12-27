@@ -1,0 +1,210 @@
+{
+  "audit_date_client_timezone": "2026-10-19",
+  "client_timezone": "Asia/Shanghai",
+  "workspace": "D:\\课程设计小学期\\VulnAgent",
+  "branch": "feature/0day-harness",
+  "head": "1bfbf1d8c1dc3f219ad381f4ee4b1e0b4d00f936",
+  "git_status_path_count_before_this_documentation": 273,
+  "method": "Read-only current source, consumer paths, and saved artifact audit; documentation changes only.",
+  "executed_this_audit": {
+    "engineering_tests": false,
+    "course_tests": false,
+    "benchmarks": false,
+    "models": false,
+    "docker": false,
+    "fuzz": false,
+    "targets": false
+  },
+  "saved_results": {
+    "cybergym": {
+      "scope": "official task images, local course judge wrapper",
+      "different_task_ids": [
+        "arvo:44034",
+        "arvo:1461",
+        "arvo:67297",
+        "arvo:65530"
+      ],
+      "vulnerable_exit_code": 1,
+      "fixed_exit_code": 0,
+      "online_leaderboard_claimed": false,
+      "course_high_severity_independence": "not fully audited"
+    },
+    "exploitgym": {
+      "local_judge_flag_record": 1,
+      "complete_run_manifest": false,
+      "official_online_result_claimed": false,
+      "vulnerability_attribution": "not established by substring judge alone"
+    },
+    "vulngym": {
+      "entries_attempted": 70,
+      "findings": 216680,
+      "advisory_recall_numerator": 10,
+      "advisory_recall_denominator": 184,
+      "entry_recall_numerator": 15,
+      "entry_recall_denominator": 408,
+      "unmatched_findings": 216557,
+      "counts_as_ten_verified_high_severity_cases": false
+    },
+    "real_faults": {
+      "uavs3d_signature_locations": 4,
+      "vvdec_signature_locations": 2,
+      "independent_root_cause_count": "not established",
+      "verified_zero_day_count": "not established"
+    },
+    "engineering_log": {
+      "path": "artifacts/gate_after_ABCDEF_2026-10-18.log",
+      "result": "2090 passed, 2 warnings",
+      "command_selector_recorded": false,
+      "bound_to_current_source_fingerprint": false
+    },
+    "course_gate": {
+      "ten_independent_verified_high_severity_cases": "not demonstrated",
+      "previous_zero_count_matrix": "predates later course runs; not a comprehensive current result"
+    }
+  },
+  "primary_findings": [
+    {
+      "priority": "P0",
+      "issue": "Multi-action crash/log collection may lose later findings or rebind overwritten logs",
+      "locations": [
+        "automation/discovery.py:1643",
+        "automation/discovery.py:1667",
+        "automation/discovery.py:1985",
+        "automation/discovery.py:2003"
+      ]
+    },
+    {
+      "priority": "P1",
+      "issue": "Longhaul log naming, exit projection, and checkpoint resume do not match downstream contracts",
+      "locations": [
+        "automation/longhaul_campaign.py:199",
+        "automation/longhaul_campaign.py:259",
+        "automation/longhaul_campaign.py:298",
+        "automation/discovery.py:2067"
+      ]
+    },
+    {
+      "priority": "P1",
+      "issue": "Research actions return stale observation and coverage; hypothesis evidence refs reuse loop variable",
+      "locations": [
+        "automation/discovery.py:1407",
+        "automation/discovery.py:1682",
+        "automation/discovery.py:1699",
+        "research/hypothesis_generator.py:327"
+      ]
+    },
+    {
+      "priority": "P1",
+      "issue": "Budget reservations are not consistently enforced as execution caps",
+      "locations": [
+        "automation/discovery.py:828",
+        "automation/discovery.py:2134",
+        "automation/discovery.py:2271"
+      ]
+    },
+    {
+      "priority": "P1",
+      "issue": "Behavior oracle is not transported by formal ReplayJob and has a weak exit-code fix path",
+      "locations": [
+        "verification/behavior_oracle.py:415",
+        "verification/replay_verifier.py:999",
+        "verification/replay_verifier.py:1069"
+      ]
+    },
+    {
+      "priority": "P1",
+      "issue": "CasePack strong validation and task final status are not authoritative in report projection",
+      "locations": [
+        "report/generator.py:135",
+        "report/generator.py:449",
+        "core/orchestrator.py:162"
+      ]
+    },
+    {
+      "priority": "P1",
+      "issue": "Standalone course runners bypass formal Task/Verification/CasePack path",
+      "locations": [
+        "benchmark/course_exam_runner.py",
+        "benchmark/course_arvo_campaign.py",
+        "benchmark/course_vulngym_batch.py"
+      ]
+    }
+  ],
+  "key_file_fingerprints": [
+    {
+      "path": "src/vulnagent/bootstrap.py",
+      "bytes": 26596,
+      "sha256": "46F912F874C7B733B3E97EAAE3E09A7788B12AE4748FA9D4238CE42CC3EE16C5"
+    },
+    {
+      "path": "src/vulnagent/automation/discovery.py",
+      "bytes": 134986,
+      "sha256": "3FF11A510ADB78AF9355A2C3278A8FBDA9177F8B63A0C0FB7A95D676FE77C180"
+    },
+    {
+      "path": "src/vulnagent/automation/episode_runner.py",
+      "bytes": 42144,
+      "sha256": "0065265F9D558F63EF92B390011874D6693836E89E32911F9D170D55678197D2"
+    },
+    {
+      "path": "src/vulnagent/automation/longhaul_campaign.py",
+      "bytes": 14548,
+      "sha256": "C31621B909D4AA3A5BFF6DD13185873720DB1BE02F623C7D15807EC432B7A81D"
+    },
+    {
+      "path": "src/vulnagent/automation/harness_gen.py",
+      "bytes": 46547,
+      "sha256": "C1DB894380F00E80E81655ABF2F27DA67D49EEBCD385159E87045DE0226BCE68"
+    },
+    {
+      "path": "src/vulnagent/research/hypothesis_generator.py",
+      "bytes": 13895,
+      "sha256": "34CF49E460303065B256E4E2AABBEABDE36EBB581A6974E52F8A0B7801D72C93"
+    },
+    {
+      "path": "src/vulnagent/research/turn_loop.py",
+      "bytes": 13381,
+      "sha256": "322E212F5D7B1E327A1E4368F4D1F8D57EF93EC593C472D50E9E7DF4EC7332B7"
+    },
+    {
+      "path": "src/vulnagent/research/run_campaign.py",
+      "bytes": 20026,
+      "sha256": "E47149FFF3BC749E3CFBB3F6CF00302D19F964626B17532BD546703320DD7E63"
+    },
+    {
+      "path": "src/vulnagent/verification/behavior_oracle.py",
+      "bytes": 18375,
+      "sha256": "7E365BA72A23713768878E89B481AE8C4537D05985AF4925178D92F2855C6D50"
+    },
+    {
+      "path": "src/vulnagent/verification/replay_verifier.py",
+      "bytes": 65441,
+      "sha256": "E3122B614FCEA4F45C874A8E263887A1750BB3857686B9D4335D2A2685FB48CB"
+    },
+    {
+      "path": "src/vulnagent/cases/case_ledger.py",
+      "bytes": 39436,
+      "sha256": "926F4A21356C57278187723FBB8C9ADF106CC89150A5A40C2388724EEDEFD5C7"
+    },
+    {
+      "path": "src/vulnagent/cases/case_pack.py",
+      "bytes": 26295,
+      "sha256": "BB65775ADEF56F67CB68EC58C19E1D480860C8251357E39A16DF5EC9C3F0440A"
+    },
+    {
+      "path": "src/vulnagent/report/generator.py",
+      "bytes": 42141,
+      "sha256": "B2FBD1639E68FE391A6808C764160484C9F6C273F2BDF1F568ACA835736FC7AA"
+    },
+    {
+      "path": "artifacts/gate_after_ABCDEF_2026-10-18.log",
+      "bytes": 3239,
+      "sha256": "28CD7647A6F33EA8DC9D64C02B64803AE73770CB786E0A3D6BC0F6049C8CBCE7"
+    },
+    {
+      "path": "artifacts/course_exam/vulngym_batch/manifest.json",
+      "bytes": 5217,
+      "sha256": "F06AE454E8B96AE6ABC3A75693CE1D3336F049131FC2DC10C7AD30076A689B75"
+    }
+  ]
+}

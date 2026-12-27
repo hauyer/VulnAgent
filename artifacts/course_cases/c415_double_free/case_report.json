@@ -1,0 +1,40 @@
+{
+  "case_id": "c415_double_free",
+  "cwe_id": "CWE-415",
+  "title": "Double free of the same allocation",
+  "input_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+  "build": {
+    "vuln": "",
+    "fixed": "",
+    "comparable": false
+  },
+  "bounded_verdict": "local verified: vulnerable build triggers double-free (rc=134); minimal-fix build emits no sanitizer report (rc=0). Self-authored teaching case, not a third-party CVE.",
+  "trajectory": [
+    "compile vuln.c/fix.c with clang-18 -fsanitize=address,undefined",
+    "run fixed trigger against vulnerable build",
+    "run same trigger against minimal-fix build",
+    "contrast sanitizer outcomes"
+  ],
+  "artifacts": [],
+  "logs": [
+    "artifacts/course_cases/c415_double_free/vuln.log",
+    "artifacts/course_cases/c415_double_free/fix.log"
+  ],
+  "boundary": [
+    "Self-authored local teaching case; not an undisclosed vulnerability and not a third-party CVE.",
+    "Reproducing a deliberately planted defect does not count as 0day (L2+).",
+    "Severity is a static class label for the defect family; no live target or exploit is involved.",
+    "Memory-corruption class defect."
+  ],
+  "internal_gate": {
+    "vuln_crash": true,
+    "signature_hit": true,
+    "fixed_build_clean": true,
+    "builds_ok": true,
+    "verified": true,
+    "vuln_rc": 134,
+    "fix_rc": 0,
+    "verifier": "container clang-18 ASan/UBSan crash/fixed contrast"
+  },
+  "created_at": "2026-10-13T14:49:32+00:00"
+}

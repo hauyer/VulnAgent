@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vulnagent"
-version = "0.2.0"
-description = "Multi-agent architecture foundation for a vulnerability analysis platform"
+version = "0.4.0"
+description = "Evidence-first multi-agent vulnerability analysis platform"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -13,13 +13,26 @@ dependencies = [
   "uvicorn>=0.30,<1",
   "pydantic>=2.8,<3",
   "pydantic-settings>=2.4,<3",
+  "httpx>=0.27,<1",
   "PyYAML>=6,<7",
+  # FuzzBench-caliber arm statistics (mannwhitneyu / wilcoxon) are the
+  # authoritative engine in vulnagent.fuzz.stats_report, used on the main
+  # runtime path; a12_effect_size is computed by hand from the same pairs.
+  "scipy>=1.14,<2",
   "langgraph>=0.6,<2",
   "langchain-core>=0.3,<2",
+  # NOTE: pinned to 0.25.2 — binding 0.26.x segfaults on Windows/CPython
+  # 3.13 with the installed grammar wheels (Node dealloc / ABI mismatch,
+  # observed on cJSON.c; see WP1 dev record). 0.25.2 + grammar 0.24.x is
+  # the verified-stable combination on this host.
+  "tree-sitter>=0.25.2,<0.25.3",
+  "tree-sitter-c>=0.24,<0.25",
+  "tree-sitter-cpp>=0.23,<0.24",
+  "tree-sitter-go>=0.25,<0.26",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "httpx>=0.27,<1"]
+test = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1"]
 binary-analysis = [
   "pefile>=2024.8.26",
   "pyelftools>=0.33",
@@ -27,10 +40,24 @@ binary-analysis = [
   "yara-python>=4.5,<5",
   "unicorn>=2.1,<3",
 ]
+report-export = ["reportlab>=4,<5"]
+external-analyzers = ["semgrep>=1.0,<2", "bandit>=1.8,<2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"vulnagent.benchmark" = ["*.cjs"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Run scratch must stay OUTSIDE the repository worktree: `code_tree_hash`
+# hashes every file under the repo root (except the recorded ignore rules),
+# so in-tree pytest output changes the checkpoint identity and turns a
+# resume into `identity_mismatch:code_tree_hash`.  With no `--basetemp`
+# override pytest uses its default `%TEMP%/pytest-of-<user>/pytest-N`
+# directory, which is already outside the repo; `conftest.py` rejects an
+# in-tree `--basetemp` explicitly.  The cache is redirected to the user
+# cache dir instead of `./.pytest_cache` for the same reason.
+cache_dir = "~/.cache/vulnagent/pytest_cache"

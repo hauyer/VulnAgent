@@ -1,0 +1,2916 @@
+{
+  "case_id": "vvdec-3.1.0-rbsp",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\vvdec_local_diff_2026-11-04\\src\\vvdec-3.1.0",
+  "snapshot_id": "aud19-vvdec-3.1.0-rbsp",
+  "entry_mode": "all_in_scope",
+  "entry_count": 70,
+  "entries": [
+    "VVDecImpl::VVDecImpl",
+    "VVDecImpl::copyComp",
+    "VVDecImpl::decode",
+    "VVDecImpl::findFrameSei",
+    "VVDecImpl::flush",
+    "VVDecImpl::getDecoderInfo",
+    "VVDecImpl::getErrorMsg",
+    "VVDecImpl::getNalUnitType",
+    "VVDecImpl::getNalUnitTypeAsString",
+    "VVDecImpl::getNumberOfErrorsPictureHashSEI",
+    "VVDecImpl::getVersionNumber",
+    "VVDecImpl::init",
+    "VVDecImpl::isFrameConverted",
+    "VVDecImpl::isNalUnitSlice",
+    "VVDecImpl::objectUnref",
+    "VVDecImpl::reset",
+    "VVDecImpl::setAndRetErrorMsg",
+    "VVDecImpl::setLoggingCallback",
+    "VVDecImpl::uninit",
+    "VVDecImpl::vvdec_frame_default",
+    "VVDecImpl::vvdec_frame_reset",
+    "VVDecImpl::vvdec_picAttributes_default",
+    "VVDecImpl::vvdec_plane_default",
+    "VVDecImpl::xAddGrain",
+    "VVDecImpl::xAddPicture",
+    "VVDecImpl::xConvertPayloadToRBSP",
+    "VVDecImpl::xCreateFrame",
+    "VVDecImpl::xHandleOutput",
+    "VVDecImpl::xReadNalUnitHeader",
+    "VVDecImpl::xRetrieveNalStartCode",
+    "VVDecImpl::xUpdateFGC",
+    "VVDecImpl::~VVDecImpl",
+    "allocInto",
+    "paddedSizeOf",
+    "rescalePlane",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::VVDecImpl",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::findFrameSei",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::getDecoderInfo",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::getErrorMsg",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitTypeAsString",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNumberOfErrorsPictureHashSEI",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::getVersionNumber",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::init",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::isFrameConverted",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::isNalUnitSlice",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::objectUnref",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::reset",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::setAndRetErrorMsg",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::setLoggingCallback",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::uninit",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_frame_default",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_frame_reset",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_picAttributes_default",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_plane_default",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xConvertPayloadToRBSP",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xReadNalUnitHeader",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xRetrieveNalStartCode",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::xUpdateFGC",
+    "source.Lib.vvdec.vvdecimpl.VVDecImpl::~VVDecImpl",
+    "source.Lib.vvdec.vvdecimpl.allocInto",
+    "source.Lib.vvdec.vvdecimpl.paddedSizeOf",
+    "source.Lib.vvdec.vvdecimpl.rescalePlane"
+  ],
+  "scope_files": [
+    "source/Lib/vvdec/vvdecimpl.cpp"
+  ],
+  "status": "path_found",
+  "reason": "",
+  "path_count": 375,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 33,
+    "steps": 0,
+    "paths": 375,
+    "global_flows": 17,
+    "scope_files": 1,
+    "scope_defined_functions": 33,
+    "unresolved_entry_names": 4
+  },
+  "elapsed_sec": 149.3,
+  "parser": "tree_sitter",
+  "taint_macro_reads": [],
+  "tier_counts": {
+    "write": 0,
+    "exec": 0,
+    "leak": 0,
+    "read": 375
+  },
+  "subtype_counts": {
+    "lib_read": 0,
+    "macro_read": 0,
+    "array_index_read": 375,
+    "array_index_write": 0
+  },
+  "triage": {
+    "status": "triaged",
+    "reason": "",
+    "taint_digest": "dfee216ca8c8b187671aaa340733a3cec7b584b27b32035156531c5f78aeaf97",
+    "total_paths": 375,
+    "lead_path_count": 257,
+    "suppressed_path_count": 118,
+    "location_count": 43,
+    "lead_location_count": 43,
+    "demoted_location_count": 0,
+    "by_reason": {
+      "redundant_fanout": 118,
+      "deep_global_chain": 0
+    },
+    "by_tier": {
+      "read": {
+        "paths": 375,
+        "locations": 43,
+        "lead_locations": 43,
+        "demoted_locations": 0,
+        "redundant_fanout": 118,
+        "deep_global_chain": 0
+      }
+    },
+    "rules": {
+      "deep_chain_min_edges": 8,
+      "max_leads": 4096,
+      "suppressed_sample_per_reason": 20,
+      "ranking_key_fields": [
+        "tier_rank",
+        "danger_rank",
+        "source_rank",
+        "min_cross_function_edges",
+        "-source_count",
+        "min_path_len",
+        "file",
+        "line",
+        "function",
+        "subtype",
+        "tier"
+      ],
+      "tier_rank": {
+        "write": 0,
+        "exec": 1,
+        "leak": 2,
+        "read": 3
+      },
+      "danger_rank": {
+        "write": {
+          "memcpy_dst": 0,
+          "use_after_free": 1,
+          "str_write": 2,
+          "array_index_write": 3,
+          "alloc_size": 4
+        },
+        "exec": {
+          "command_exec": 0,
+          "path_traversal": 1,
+          "privilege_change": 2
+        },
+        "leak": {
+          "format_string": 0
+        },
+        "read": {
+          "array_index_read": 0,
+          "macro_read": 1,
+          "lib_read": 2
+        }
+      },
+      "source_rank": {
+        "entry_param_length": 0,
+        "entry_param_buffer": 1
+      }
+    },
+    "leads": [
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1221,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "5a09a7786f572f5a",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[VVDEC_CT_Y]",
+        "rank": 1,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1222,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0e70012f8d3ca688",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[VVDEC_CT_Y]",
+        "rank": 2,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1225,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0e44d0d121f802a4",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 28,
+        "suppressed_path_count": 16,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[VVDEC_CT_Y]",
+        "rank": 3,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1297,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "3890ffb93b608de5",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+        "rank": 4,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1298,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "39fd68d37cd947de",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+        "rank": 5,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1302,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "031a8fa4ab9d0a19",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+        "rank": 6,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1303,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "001d1f79d8212fe0",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+        "rank": 7,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1306,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "1532487a0c9d475a",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 28,
+        "suppressed_path_count": 16,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[VVDEC_CT_U]",
+        "rank": 8,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1328,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0b8b7d1257f9f0c6",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[plane]",
+        "rank": 9,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1329,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "344f5c6ac98704c7",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[plane]",
+        "rank": 10,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1347,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "047dc4e476e8b9bd",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[VVDEC_CT_Y]",
+        "rank": 11,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1348,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "21e10cc9d917aa76",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 12,
+        "path_count": 14,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:bCreateStorage",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:origStride",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcBitDepths",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:rcPicBuf",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiHeight",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame:uiWidth",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "rcFrame.planes[VVDEC_CT_Y]",
+        "rank": 12,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 822,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "5a9861fa1db32700",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 7,
+        "path_count": 9,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:iStrideSrc",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:pucSrc",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "pucSrc[x * 2]",
+        "rank": 13,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pucSrc",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pucSrc"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 823,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "914c193b87f395b9",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 7,
+        "path_count": 9,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:iStrideSrc",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:pucSrc",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "pucSrc[x * 2 + 16]",
+        "rank": 14,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pucSrc",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pucSrc"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 824,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "09539da801ed121e",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 7,
+        "path_count": 9,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:iStrideDest",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:pucDest",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "pucDest[x]",
+        "rank": 15,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pucDest",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pucDest"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 830,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "3909e9b31d642b3b",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 7,
+        "path_count": 9,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:iStrideSrc",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp:pucSrc",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "pucSrc[x<<1]",
+        "rank": 16,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pucSrc",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pucSrc"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 874,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "4eaa455ca15c5ebc",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 16,
+        "suppressed_path_count": 10,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[0]",
+        "rank": 17,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 883,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0c0b719ab96d440e",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 8,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[0]",
+        "rank": 18,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 896,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "f288f09b34301fa0",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 8,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[0]",
+        "rank": 19,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 898,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "54041cd1929c0efa",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 16,
+        "suppressed_path_count": 10,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[0]",
+        "rank": 20,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 905,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "5536884f3579717d",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 16,
+        "suppressed_path_count": 10,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[1]",
+        "rank": 21,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 906,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "1c281c0bd2792cc6",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 16,
+        "suppressed_path_count": 10,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[2]",
+        "rank": 22,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 909,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0b0c2be34a052fbc",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 8,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "frame->planes[0]",
+        "rank": 23,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 913,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "35016a3e7d26b0cf",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 6,
+        "path_count": 8,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain:frame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "grainTaskData[i]",
+        "rank": 24,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "grainTaskData",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:grainTaskData"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1010,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "d958ec5eaa46e537",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 7,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "cFrame.planes[comp]",
+        "rank": 25,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1014,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "94ea2481cec54142",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 7,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "cFrame.planes[comp]",
+        "rank": 26,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1035,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "a893a495926b3703",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 7,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::flush:ppframe",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture:pcPic",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput:pcPic"
+        ],
+        "field": "sps->getOlsHrdParameters()[0]",
+        "rank": 27,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "getOlsHrdParameters()",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:getOlsHrdParameters()"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1365,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xRetrieveNalStartCode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "f4bc52f11cb5ab8c",
+        "confidence": "medium",
+        "max_path_len": 1,
+        "source_count": 3,
+        "path_count": 5,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xRetrieveNalStartCode:pB"
+        ],
+        "field": "pB[i]",
+        "rank": 28,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pB",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pB"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1371,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xRetrieveNalStartCode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "23304eab977e7087",
+        "confidence": "medium",
+        "max_path_len": 1,
+        "source_count": 3,
+        "path_count": 5,
+        "suppressed_path_count": 2,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:ppcFrame",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xRetrieveNalStartCode:pB"
+        ],
+        "field": "pB[i]",
+        "rank": 29,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pB",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pB"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1428,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xConvertPayloadToRBSP",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "679fcba9bdeab8ad",
+        "confidence": "medium",
+        "max_path_len": 1,
+        "source_count": 3,
+        "path_count": 3,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xConvertPayloadToRBSP:bitstream",
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xConvertPayloadToRBSP:payload"
+        ],
+        "field": "it_write[-1]",
+        "rank": 30,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "it_write",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:it_write"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 306,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "1086bbd380ec025a",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit"
+        ],
+        "field": "rcAccessUnit.payload[pos]",
+        "rank": 31,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "payload",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:payload"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 323,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "f7ce48d07d03dcc0",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit"
+        ],
+        "field": "rcAccessUnit.payload[pos]",
+        "rank": 32,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "payload",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:payload"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 347,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "3cb2ef2e1e5296dc",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit"
+        ],
+        "field": "rcAccessUnit.payload[iLastPos-1]",
+        "rank": 33,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "payload",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:payload"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 371,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "6eb9649b19c1deda",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit"
+        ],
+        "field": "rcAccessUnit.payload[iStartCodePosVec[iAU]]",
+        "rank": 34,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "payload",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:payload"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 372,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "ae8f21879dd55bb3",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode:rcAccessUnit"
+        ],
+        "field": "naluData[1]",
+        "rank": 35,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "naluData",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:naluData"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 714,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "5f846f3dae99cfb1",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType:rcAccessUnit"
+        ],
+        "field": "pcBuf[i]",
+        "rank": 36,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pcBuf",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pcBuf"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 720,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "6258b27763a6c55a",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType:rcAccessUnit"
+        ],
+        "field": "pcBuf[i]",
+        "rank": 37,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pcBuf",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pcBuf"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 735,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0be2c59ab5acc157",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType:rcAccessUnit"
+        ],
+        "field": "pcBuf[i]",
+        "rank": 38,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pcBuf",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pcBuf"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 741,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "2227527e93bce5b1",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType:rcAccessUnit"
+        ],
+        "field": "pcBuf[i]",
+        "rank": 39,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pcBuf",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pcBuf"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 754,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "300a86ffa705d7a6",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::getNalUnitType:rcAccessUnit"
+        ],
+        "field": "pcBuf[iOffset]",
+        "rank": 40,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "pcBuf",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:pcBuf"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1419,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xConvertPayloadToRBSP",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "44aa4fe5ea6a2ecd",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::xConvertPayloadToRBSP:bitstream"
+        ],
+        "field": "nalUnitBuf[1]",
+        "rank": 41,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "nalUnitBuf",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:nalUnitBuf"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1570,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_frame_reset",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "ef6bec1bbb166576",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_frame_reset:frame"
+        ],
+        "field": "frame->planes[i]",
+        "rank": 42,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      },
+      {
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1572,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_frame_reset",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "66337a56a61441ce",
+        "confidence": "medium",
+        "max_path_len": 0,
+        "source_count": 1,
+        "path_count": 1,
+        "suppressed_path_count": 0,
+        "sources": [
+          "source.Lib.vvdec.vvdecimpl.VVDecImpl::vvdec_frame_reset:frame"
+        ],
+        "field": "frame->planes[i]",
+        "rank": 43,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "planes",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:planes"
+      }
+    ],
+    "demoted_locations": [],
+    "suppressed": [
+      {
+        "path_id": "5048741cc150b927",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1306,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_name": "origStride",
+        "source_kind": "entry_param_length",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "rcFrame.planes[VVDEC_CT_U]"
+      },
+      {
+        "path_id": "5baae118fa38fdc4",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1297,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]"
+      },
+      {
+        "path_id": "649afdc940df891c",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 883,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "frame->planes[0]"
+      },
+      {
+        "path_id": "79ebd68462682326",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1328,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "rcFrame.planes[plane]"
+      },
+      {
+        "path_id": "7bed893473316b07",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1010,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "cFrame.planes[comp]"
+      },
+      {
+        "path_id": "82fd881a626f7ab2",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 906,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "rcAccessUnit",
+        "source_kind": "entry_param_length",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "frame->planes[2]"
+      },
+      {
+        "path_id": "8dea130a4f62969b",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1303,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]"
+      },
+      {
+        "path_id": "97c5d89dde49c1cd",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 906,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+        "source_name": "pcPic",
+        "source_kind": "entry_param_buffer",
+        "path_len": 1,
+        "confidence": "medium",
+        "field": "frame->planes[2]"
+      },
+      {
+        "path_id": "a0136f048278b9ba",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1306,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "rcFrame.planes[VVDEC_CT_U]"
+      },
+      {
+        "path_id": "a8cfc0a64309b628",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1014,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddPicture",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "cFrame.planes[comp]"
+      },
+      {
+        "path_id": "b1b7db04b2930848",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 906,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "frame->planes[2]"
+      },
+      {
+        "path_id": "bc355803a9408e36",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 823,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::copyComp",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "pucSrc[x * 2 + 16]"
+      },
+      {
+        "path_id": "c29ccfe64f46233c",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 905,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_name": "frame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "frame->planes[1]"
+      },
+      {
+        "path_id": "c9c166d152a0d392",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 905,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "ppcFrame",
+        "source_kind": "entry_param_buffer",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "frame->planes[1]"
+      },
+      {
+        "path_id": "cf67f9900a7623ea",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 883,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "rcAccessUnit",
+        "source_kind": "entry_param_length",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "frame->planes[0]"
+      },
+      {
+        "path_id": "daab62f856a059b2",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1306,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_name": "rcPicBuf",
+        "source_kind": "entry_param_length",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "rcFrame.planes[VVDEC_CT_U]"
+      },
+      {
+        "path_id": "e0478a344cf5f89f",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 898,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xAddGrain",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "rcAccessUnit",
+        "source_kind": "entry_param_length",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "frame->planes[0]"
+      },
+      {
+        "path_id": "e822a3108aaa887c",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1298,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::decode",
+        "source_name": "rcAccessUnit",
+        "source_kind": "entry_param_length",
+        "path_len": 3,
+        "confidence": "low",
+        "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]"
+      },
+      {
+        "path_id": "ecf39e9b4aca2406",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1225,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_name": "rcPicBuf",
+        "source_kind": "entry_param_length",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "rcFrame.planes[VVDEC_CT_Y]"
+      },
+      {
+        "path_id": "f167b6d168baa9ed",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "source/Lib/vvdec/vvdecimpl.cpp",
+        "line": 1225,
+        "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+        "source_function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xHandleOutput",
+        "source_name": "pcPic",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "rcFrame.planes[VVDEC_CT_Y]"
+      }
+    ],
+    "leads_truncated": false,
+    "capacity": {
+      "status": "built",
+      "reason": "",
+      "digest": "028421ef892b712ecf2386ac6a37c283b9229dcb18072109ac856b3c95dc922f",
+      "annotated_lead_count": 43,
+      "states": {
+        "capacity_proven_bounded": 0,
+        "capacity_unresolved": 43,
+        "capacity_violatible": 0
+      },
+      "evidence": {
+        "none": 43
+      },
+      "states_by_evidence": {
+        "capacity_unresolved/none": 43
+      },
+      "facts": {
+        "files": 1,
+        "array_declarations": 0,
+        "array_capacity_resolved": 0,
+        "heap_allocations": 0,
+        "heap_capacity_resolved": 0,
+        "width_facts": 19,
+        "guard_facts": 27,
+        "sentinel_exit_excluded": 0
+      }
+    }
+  },
+  "capacity": {
+    "status": "built",
+    "reason": "",
+    "digest": "028421ef892b712ecf2386ac6a37c283b9229dcb18072109ac856b3c95dc922f",
+    "annotated_lead_count": 43,
+    "states": {
+      "capacity_proven_bounded": 0,
+      "capacity_unresolved": 43,
+      "capacity_violatible": 0
+    },
+    "evidence": {
+      "none": 43
+    },
+    "states_by_evidence": {
+      "capacity_unresolved/none": 43
+    },
+    "facts": {
+      "files": 1,
+      "array_declarations": 0,
+      "array_capacity_resolved": 0,
+      "heap_allocations": 0,
+      "heap_capacity_resolved": 0,
+      "width_facts": 19,
+      "guard_facts": 27,
+      "sentinel_exit_excluded": 0
+    }
+  },
+  "capacity_elapsed_sec": 0.073,
+  "top_leads": [
+    {
+      "rank": 1,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1221,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[VVDEC_CT_Y]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 2,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1222,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[VVDEC_CT_Y]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 3,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1225,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[VVDEC_CT_Y]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 4,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1297,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 5,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1298,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 6,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1302,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 7,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1303,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[CHANNEL_TYPE_CHROMA]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 8,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1306,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[VVDEC_CT_U]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 9,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1328,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[plane]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 10,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1329,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[plane]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 11,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1347,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[VVDEC_CT_Y]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    },
+    {
+      "rank": 12,
+      "file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "line": 1348,
+      "function": "source.Lib.vvdec.vvdecimpl.VVDecImpl::xCreateFrame",
+      "subtype": "array_index_read",
+      "field": "rcFrame.planes[VVDEC_CT_Y]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "planes",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:planes"
+    }
+  ],
+  "ground_truth": {
+    "file": "source/Lib/vvdec/vvdecimpl.cpp",
+    "line": 1428,
+    "function": "xConvertPayloadToRBSP"
+  },
+  "verdict": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 3,
+      "function": 1,
+      "file": 371,
+      "miss": 0
+    },
+    "examples": {
+      "file": "000545f78ec57589",
+      "function": "44aa4fe5ea6a2ecd",
+      "exact": "679fcba9bdeab8ad"
+    },
+    "witnesses": {
+      "file": {
+        "path_id": "000545f78ec57589",
+        "source": {
+          "function": "xHandleOutput",
+          "name": "pcPic",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "copyComp",
+          "line": 824,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 2,
+        "confidence": "low"
+      },
+      "function": {
+        "path_id": "44aa4fe5ea6a2ecd",
+        "source": {
+          "function": "xConvertPayloadToRBSP",
+          "name": "bitstream",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "xConvertPayloadToRBSP",
+          "line": 1419,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 0,
+        "confidence": "medium"
+      },
+      "exact": {
+        "path_id": "679fcba9bdeab8ad",
+        "source": {
+          "function": "xConvertPayloadToRBSP",
+          "name": "payload",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "xConvertPayloadToRBSP",
+          "line": 1428,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 0,
+        "confidence": "medium"
+      }
+    },
+    "sink_locations": {
+      "xCreateFrame:1225": {
+        "function": "xCreateFrame",
+        "line": 1225,
+        "count": 28
+      },
+      "xCreateFrame:1306": {
+        "function": "xCreateFrame",
+        "line": 1306,
+        "count": 28
+      },
+      "xAddGrain:874": {
+        "function": "xAddGrain",
+        "line": 874,
+        "count": 16
+      },
+      "xAddGrain:898": {
+        "function": "xAddGrain",
+        "line": 898,
+        "count": 16
+      },
+      "xAddGrain:905": {
+        "function": "xAddGrain",
+        "line": 905,
+        "count": 16
+      },
+      "xAddGrain:906": {
+        "function": "xAddGrain",
+        "line": 906,
+        "count": 16
+      },
+      "xCreateFrame:1221": {
+        "function": "xCreateFrame",
+        "line": 1221,
+        "count": 14
+      },
+      "xCreateFrame:1222": {
+        "function": "xCreateFrame",
+        "line": 1222,
+        "count": 14
+      },
+      "xCreateFrame:1297": {
+        "function": "xCreateFrame",
+        "line": 1297,
+        "count": 14
+      },
+      "xCreateFrame:1298": {
+        "function": "xCreateFrame",
+        "line": 1298,
+        "count": 14
+      },
+      "xCreateFrame:1302": {
+        "function": "xCreateFrame",
+        "line": 1302,
+        "count": 14
+      },
+      "xCreateFrame:1303": {
+        "function": "xCreateFrame",
+        "line": 1303,
+        "count": 14
+      },
+      "xCreateFrame:1328": {
+        "function": "xCreateFrame",
+        "line": 1328,
+        "count": 14
+      },
+      "xCreateFrame:1329": {
+        "function": "xCreateFrame",
+        "line": 1329,
+        "count": 14
+      },
+      "xCreateFrame:1347": {
+        "function": "xCreateFrame",
+        "line": 1347,
+        "count": 14
+      },
+      "xCreateFrame:1348": {
+        "function": "xCreateFrame",
+        "line": 1348,
+        "count": 14
+      },
+      "copyComp:822": {
+        "function": "copyComp",
+        "line": 822,
+        "count": 9
+      },
+      "copyComp:823": {
+        "function": "copyComp",
+        "line": 823,
+        "count": 9
+      },
+      "copyComp:824": {
+        "function": "copyComp",
+        "line": 824,
+        "count": 9
+      },
+      "copyComp:830": {
+        "function": "copyComp",
+        "line": 830,
+        "count": 9
+      },
+      "xAddGrain:883": {
+        "function": "xAddGrain",
+        "line": 883,
+        "count": 8
+      },
+      "xAddGrain:896": {
+        "function": "xAddGrain",
+        "line": 896,
+        "count": 8
+      },
+      "xAddGrain:909": {
+        "function": "xAddGrain",
+        "line": 909,
+        "count": 8
+      },
+      "xAddGrain:913": {
+        "function": "xAddGrain",
+        "line": 913,
+        "count": 8
+      },
+      "xAddPicture:1010": {
+        "function": "xAddPicture",
+        "line": 1010,
+        "count": 7
+      },
+      "xAddPicture:1014": {
+        "function": "xAddPicture",
+        "line": 1014,
+        "count": 7
+      },
+      "xAddPicture:1035": {
+        "function": "xAddPicture",
+        "line": 1035,
+        "count": 7
+      },
+      "xRetrieveNalStartCode:1365": {
+        "function": "xRetrieveNalStartCode",
+        "line": 1365,
+        "count": 5
+      },
+      "xRetrieveNalStartCode:1371": {
+        "function": "xRetrieveNalStartCode",
+        "line": 1371,
+        "count": 5
+      },
+      "xConvertPayloadToRBSP:1428": {
+        "function": "xConvertPayloadToRBSP",
+        "line": 1428,
+        "count": 3
+      },
+      "decode:306": {
+        "function": "decode",
+        "line": 306,
+        "count": 1
+      },
+      "decode:323": {
+        "function": "decode",
+        "line": 323,
+        "count": 1
+      },
+      "decode:347": {
+        "function": "decode",
+        "line": 347,
+        "count": 1
+      },
+      "decode:371": {
+        "function": "decode",
+        "line": 371,
+        "count": 1
+      },
+      "decode:372": {
+        "function": "decode",
+        "line": 372,
+        "count": 1
+      },
+      "getNalUnitType:714": {
+        "function": "getNalUnitType",
+        "line": 714,
+        "count": 1
+      },
+      "getNalUnitType:720": {
+        "function": "getNalUnitType",
+        "line": 720,
+        "count": 1
+      },
+      "getNalUnitType:735": {
+        "function": "getNalUnitType",
+        "line": 735,
+        "count": 1
+      },
+      "getNalUnitType:741": {
+        "function": "getNalUnitType",
+        "line": 741,
+        "count": 1
+      },
+      "getNalUnitType:754": {
+        "function": "getNalUnitType",
+        "line": 754,
+        "count": 1
+      },
+      "vvdec_frame_reset:1570": {
+        "function": "vvdec_frame_reset",
+        "line": 1570,
+        "count": 1
+      },
+      "vvdec_frame_reset:1572": {
+        "function": "vvdec_frame_reset",
+        "line": 1572,
+        "count": 1
+      },
+      "xConvertPayloadToRBSP:1419": {
+        "function": "xConvertPayloadToRBSP",
+        "line": 1419,
+        "count": 1
+      }
+    }
+  },
+  "verdict_lead": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 1,
+      "function": 1,
+      "file": 41,
+      "miss": 0
+    },
+    "examples": {
+      "file": "001d1f79d8212fe0",
+      "function": "44aa4fe5ea6a2ecd",
+      "exact": "679fcba9bdeab8ad"
+    },
+    "witnesses": {
+      "file": {
+        "path_id": "001d1f79d8212fe0",
+        "source": {
+          "function": "xCreateFrame",
+          "name": "bCreateStorage",
+          "kind": "entry_param_length"
+        },
+        "sink": {
+          "function": "xCreateFrame",
+          "line": 1303,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 0,
+        "confidence": "medium"
+      },
+      "function": {
+        "path_id": "44aa4fe5ea6a2ecd",
+        "source": {
+          "function": "xConvertPayloadToRBSP",
+          "name": "bitstream",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "xConvertPayloadToRBSP",
+          "line": 1419,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 0,
+        "confidence": "medium"
+      },
+      "exact": {
+        "path_id": "679fcba9bdeab8ad",
+        "source": {
+          "function": "xConvertPayloadToRBSP",
+          "name": "payload",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "xConvertPayloadToRBSP",
+          "line": 1428,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 0,
+        "confidence": "medium"
+      }
+    },
+    "sink_locations": {
+      "copyComp:822": {
+        "function": "copyComp",
+        "line": 822,
+        "count": 1
+      },
+      "copyComp:823": {
+        "function": "copyComp",
+        "line": 823,
+        "count": 1
+      },
+      "copyComp:824": {
+        "function": "copyComp",
+        "line": 824,
+        "count": 1
+      },
+      "copyComp:830": {
+        "function": "copyComp",
+        "line": 830,
+        "count": 1
+      },
+      "decode:306": {
+        "function": "decode",
+        "line": 306,
+        "count": 1
+      },
+      "decode:323": {
+        "function": "decode",
+        "line": 323,
+        "count": 1
+      },
+      "decode:347": {
+        "function": "decode",
+        "line": 347,
+        "count": 1
+      },
+      "decode:371": {
+        "function": "decode",
+        "line": 371,
+        "count": 1
+      },
+      "decode:372": {
+        "function": "decode",
+        "line": 372,
+        "count": 1
+      },
+      "getNalUnitType:714": {
+        "function": "getNalUnitType",
+        "line": 714,
+        "count": 1
+      },
+      "getNalUnitType:720": {
+        "function": "getNalUnitType",
+        "line": 720,
+        "count": 1
+      },
+      "getNalUnitType:735": {
+        "function": "getNalUnitType",
+        "line": 735,
+        "count": 1
+      },
+      "getNalUnitType:741": {
+        "function": "getNalUnitType",
+        "line": 741,
+        "count": 1
+      },
+      "getNalUnitType:754": {
+        "function": "getNalUnitType",
+        "line": 754,
+        "count": 1
+      },
+      "vvdec_frame_reset:1570": {
+        "function": "vvdec_frame_reset",
+        "line": 1570,
+        "count": 1
+      },
+      "vvdec_frame_reset:1572": {
+        "function": "vvdec_frame_reset",
+        "line": 1572,
+        "count": 1
+      },
+      "xAddGrain:874": {
+        "function": "xAddGrain",
+        "line": 874,
+        "count": 1
+      },
+      "xAddGrain:883": {
+        "function": "xAddGrain",
+        "line": 883,
+        "count": 1
+      },
+      "xAddGrain:896": {
+        "function": "xAddGrain",
+        "line": 896,
+        "count": 1
+      },
+      "xAddGrain:898": {
+        "function": "xAddGrain",
+        "line": 898,
+        "count": 1
+      },
+      "xAddGrain:905": {
+        "function": "xAddGrain",
+        "line": 905,
+        "count": 1
+      },
+      "xAddGrain:906": {
+        "function": "xAddGrain",
+        "line": 906,
+        "count": 1
+      },
+      "xAddGrain:909": {
+        "function": "xAddGrain",
+        "line": 909,
+        "count": 1
+      },
+      "xAddGrain:913": {
+        "function": "xAddGrain",
+        "line": 913,
+        "count": 1
+      },
+      "xAddPicture:1010": {
+        "function": "xAddPicture",
+        "line": 1010,
+        "count": 1
+      },
+      "xAddPicture:1014": {
+        "function": "xAddPicture",
+        "line": 1014,
+        "count": 1
+      },
+      "xAddPicture:1035": {
+        "function": "xAddPicture",
+        "line": 1035,
+        "count": 1
+      },
+      "xConvertPayloadToRBSP:1419": {
+        "function": "xConvertPayloadToRBSP",
+        "line": 1419,
+        "count": 1
+      },
+      "xConvertPayloadToRBSP:1428": {
+        "function": "xConvertPayloadToRBSP",
+        "line": 1428,
+        "count": 1
+      },
+      "xCreateFrame:1221": {
+        "function": "xCreateFrame",
+        "line": 1221,
+        "count": 1
+      },
+      "xCreateFrame:1222": {
+        "function": "xCreateFrame",
+        "line": 1222,
+        "count": 1
+      },
+      "xCreateFrame:1225": {
+        "function": "xCreateFrame",
+        "line": 1225,
+        "count": 1
+      },
+      "xCreateFrame:1297": {
+        "function": "xCreateFrame",
+        "line": 1297,
+        "count": 1
+      },
+      "xCreateFrame:1298": {
+        "function": "xCreateFrame",
+        "line": 1298,
+        "count": 1
+      },
+      "xCreateFrame:1302": {
+        "function": "xCreateFrame",
+        "line": 1302,
+        "count": 1
+      },
+      "xCreateFrame:1303": {
+        "function": "xCreateFrame",
+        "line": 1303,
+        "count": 1
+      },
+      "xCreateFrame:1306": {
+        "function": "xCreateFrame",
+        "line": 1306,
+        "count": 1
+      },
+      "xCreateFrame:1328": {
+        "function": "xCreateFrame",
+        "line": 1328,
+        "count": 1
+      },
+      "xCreateFrame:1329": {
+        "function": "xCreateFrame",
+        "line": 1329,
+        "count": 1
+      },
+      "xCreateFrame:1347": {
+        "function": "xCreateFrame",
+        "line": 1347,
+        "count": 1
+      },
+      "xCreateFrame:1348": {
+        "function": "xCreateFrame",
+        "line": 1348,
+        "count": 1
+      },
+      "xRetrieveNalStartCode:1365": {
+        "function": "xRetrieveNalStartCode",
+        "line": 1365,
+        "count": 1
+      },
+      "xRetrieveNalStartCode:1371": {
+        "function": "xRetrieveNalStartCode",
+        "line": 1371,
+        "count": 1
+      }
+    }
+  },
+  "exact_at_lead": true,
+  "ranking": {
+    "key": [
+      "tier_rank",
+      "danger_rank",
+      "source_rank",
+      "min_cross_function_edges",
+      "-source_count",
+      "min_path_len",
+      "file",
+      "line",
+      "function",
+      "subtype",
+      "tier"
+    ],
+    "truth_rank": 30,
+    "lead_location_count": 43,
+    "truth_in_top_12": false
+  }
+}

@@ -1,0 +1,174 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 19:21:39,522 INFO __main__: selected 70 candidate advisories
+所在位置 行:1 字符: 633
++ ... M736-CF3C"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 19:2...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 19:21:39,526 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 19:22:05,938 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:22:06,995 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 19:22:47,739 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:22:49,361 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 19:23:15,905 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:23:17,514 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 19:23:43,435 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:23:45,060 INFO __main__: === localizing entry-00071 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 19:24:21,874 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:24:22,439 INFO __main__: === localizing entry-00072 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 19:24:57,882 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:24:58,483 INFO __main__: === localizing entry-00073 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 19:25:34,798 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:25:35,488 INFO __main__: === localizing entry-00097 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 19:27:25,107 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:27:26,453 INFO __main__: === localizing entry-00098 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 19:29:37,753 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:29:38,261 INFO __main__: === localizing entry-00101 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 19:30:10,255 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:30:11,554 INFO __main__: === localizing entry-00102 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 19:30:41,663 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:30:42,971 INFO __main__: === localizing entry-00150 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:30:44,501 INFO httpx: HTTP Request: GET https://codeload.github.com/NVIDIA/NeMo/tar.gz/4d313cf5f097529420
+f27278b28a569e15190b1b "HTTP/1.1 200 OK"
+2026-10-18 19:33:23,868 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:33:24,835 INFO __main__: === localizing entry-00151 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:34:03,193 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:34:04,179 INFO __main__: === localizing entry-00152 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:34:41,883 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:34:42,884 INFO __main__: === localizing entry-00153 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:35:20,522 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:35:21,537 INFO __main__: === localizing entry-00154 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:36:55,964 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:36:57,080 INFO __main__: === localizing entry-00155 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:38:59,846 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:39:00,911 INFO __main__: === localizing entry-00156 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:40:36,774 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:40:37,976 INFO __main__: === localizing entry-00157 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 19:42:27,452 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:42:29,230 INFO __main__: === localizing entry-00171 (GHSA-GQ3W-7JJ3-X7GR) ===
+2026-10-18 19:43:53,216 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:43:56,764 INFO __main__: === localizing entry-00310 (GHSA-5H2M-4Q8J-PQPJ) ===
+2026-10-18 19:44:27,233 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:44:28,639 INFO __main__: === localizing entry-00311 (GHSA-5H2M-4Q8J-PQPJ) ===
+2026-10-18 19:44:55,240 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:44:56,790 INFO __main__: === localizing entry-00313 (GHSA-4M3H-WP5W-5HQH) ===
+2026-10-18 19:44:58,755 INFO httpx: HTTP Request: GET https://codeload.github.com/apache/airflow/tar.gz/19c1a16dc8b44ba
+470198c300b25defc7848576f "HTTP/1.1 200 OK"
+2026-10-18 19:48:27,715 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:48:29,175 INFO __main__: === localizing entry-00314 (GHSA-8X34-9Q3V-H7G8) ===
+2026-10-18 19:48:30,750 INFO httpx: HTTP Request: GET https://codeload.github.com/apache/airflow/tar.gz/dba47277f309255
+c7d40b1001578411d5cb29e2b "HTTP/1.1 200 OK"
+2026-10-18 19:52:20,340 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:52:21,815 INFO __main__: === localizing entry-00315 (GHSA-8X34-9Q3V-H7G8) ===
+2026-10-18 19:53:21,059 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:53:22,386 INFO __main__: === localizing entry-00316 (GHSA-8X34-9Q3V-H7G8) ===
+2026-10-18 19:54:19,461 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:54:20,715 INFO __main__: === localizing entry-00317 (GHSA-RF6X-R45M-XV3W) ===
+2026-10-18 19:54:22,315 INFO httpx: HTTP Request: GET https://codeload.github.com/langflow-ai/langflow/tar.gz/36eea7ee9
+db1ce6119dfd85364f870a219ea2f7c "HTTP/1.1 200 OK"
+2026-10-18 19:57:55,482 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:57:57,037 INFO __main__: === localizing entry-00319 (GHSA-JM6W-M3J8-898G) ===
+2026-10-18 19:58:29,890 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:58:31,609 INFO __main__: === localizing entry-00321 (GHSA-G2J9-7RJ2-GM6C) ===
+2026-10-18 19:58:33,147 INFO httpx: HTTP Request: GET https://codeload.github.com/langflow-ai/langflow/tar.gz/e8bbae8ee
+b8729abd650f07bfc55957cbdbc1636 "HTTP/1.1 200 OK"
+2026-10-18 20:01:55,925 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:01:57,083 INFO __main__: === localizing entry-00324 (GHSA-7GRX-3XCX-2XV5) ===
+2026-10-18 20:01:59,101 INFO httpx: HTTP Request: GET https://codeload.github.com/langflow-ai/langflow/tar.gz/922a49aca
+c1449bebcc50b2e4ac253e7a1235c92 "HTTP/1.1 200 OK"
+2026-10-18 20:05:00,579 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:05:02,121 INFO __main__: === localizing entry-00325 (GHSA-PH9W-R52H-28P7) ===
+2026-10-18 20:05:03,678 INFO httpx: HTTP Request: GET https://codeload.github.com/langflow-ai/langflow/tar.gz/198fab1dc
+7d4e018fd92767e226b6da6057cd704 "HTTP/1.1 200 OK"
+2026-10-18 20:07:55,542 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:07:56,811 INFO __main__: === localizing entry-00326 (GHSA-PH9W-R52H-28P7) ===
+2026-10-18 20:08:36,275 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:08:37,661 INFO __main__: === localizing entry-00335 (GHSA-V7V2-M736-CF3C) ===
+2026-10-18 20:08:39,092 INFO httpx: HTTP Request: GET https://codeload.github.com/NVIDIA/NeMo/tar.gz/d282d04322a8e3c9e3
+0d743e15b1e409b05da0fd "HTTP/1.1 200 OK"
+2026-10-18 20:11:14,492 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:11:15,711 INFO __main__: === localizing entry-00336 (GHSA-V7V2-M736-CF3C) ===
+2026-10-18 20:12:58,007 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:12:59,189 INFO __main__: === localizing entry-00337 (GHSA-V7V2-M736-CF3C) ===
+2026-10-18 20:14:41,786 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:14:43,303 INFO __main__: === localizing entry-00338 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:14:44,815 INFO httpx: HTTP Request: GET https://codeload.github.com/NVIDIA/NeMo/tar.gz/ffee9a91f4b78ebb44
+1825975a827d80167a21d8 "HTTP/1.1 200 OK"
+2026-10-18 20:17:19,288 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:17:20,360 INFO __main__: === localizing entry-00339 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:19:16,039 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:19:17,762 INFO __main__: === localizing entry-00340 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:19:58,857 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:20:00,276 INFO __main__: === localizing entry-00341 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:21:53,175 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:21:54,734 INFO __main__: === localizing entry-00342 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:23:54,653 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:23:56,266 INFO __main__: === localizing entry-00343 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:25:59,023 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:26:00,360 INFO __main__: === localizing entry-00344 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:27:44,087 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:27:45,627 INFO __main__: === localizing entry-00345 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:29:37,857 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:29:39,478 INFO __main__: === localizing entry-00346 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:31:58,002 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:32:00,355 INFO __main__: === localizing entry-00347 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:33:09,577 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:33:11,548 INFO __main__: === localizing entry-00348 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 20:35:11,395 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:35:12,868 INFO __main__: === localizing entry-00372 (GHSA-8C4J-F57C-35CF) ===
+2026-10-18 20:35:14,407 INFO httpx: HTTP Request: GET https://codeload.github.com/langflow-ai/langflow/tar.gz/73c1f203b
+0205d00928a0af7fa0e0fc93170f03e "HTTP/1.1 200 OK"
+2026-10-18 20:38:15,283 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:38:16,262 INFO __main__: === localizing entry-00373 (GHSA-8C4J-F57C-35CF) ===
+2026-10-18 20:38:51,928 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:38:53,580 INFO __main__: === localizing entry-00374 (GHSA-8C4J-F57C-35CF) ===
+2026-10-18 20:39:28,261 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:39:29,216 INFO __main__: === localizing entry-00376 (GHSA-JJP7-G2JW-WH3J) ===
+2026-10-18 20:41:39,526 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:41:40,992 INFO __main__: === localizing entry-00389 (GHSA-RVHJ-8CHJ-8V3C) ===
+2026-10-18 20:44:08,393 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:44:08,791 INFO __main__: === localizing entry-00390 (GHSA-RVHJ-8CHJ-8V3C) ===
+2026-10-18 20:45:49,906 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:45:50,620 INFO __main__: === localizing entry-00392 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 20:47:43,462 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:47:44,597 INFO __main__: === localizing entry-00394 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 20:49:16,884 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:49:17,920 INFO __main__: === localizing entry-00395 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 20:49:41,208 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:49:42,095 INFO __main__: === localizing entry-00401 (GHSA-7429-HXCV-268M) ===
+2026-10-18 20:51:27,899 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:51:29,284 INFO __main__: === localizing entry-00413 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 20:53:45,368 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:53:47,126 INFO __main__: === localizing entry-00414 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 20:54:09,970 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:54:11,515 INFO __main__: === localizing entry-00415 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 20:54:36,461 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:54:38,955 INFO __main__: === localizing entry-00416 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 20:55:05,955 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:55:07,713 INFO __main__: === localizing entry-00419 (GHSA-JJHC-V7C2-5HH6) ===
+2026-10-18 20:58:06,161 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 20:58:12,157 INFO __main__: === localizing entry-00430 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 21:00:18,795 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:00:20,283 INFO __main__: === localizing entry-00431 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 21:00:48,323 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:00:50,075 INFO __main__: === localizing entry-00432 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 21:01:17,647 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:01:19,217 INFO __main__: === localizing entry-00433 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 21:01:46,777 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:01:48,237 INFO __main__: === localizing entry-00434 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 21:03:47,218 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:03:48,643 INFO __main__: === localizing entry-00435 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 21:05:34,044 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:05:35,769 INFO __main__: === localizing entry-00462 (GHSA-Q56X-G2FJ-4RJ6) ===
+2026-10-18 21:07:36,281 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:07:36,941 INFO __main__: === localizing entry-00463 (GHSA-Q56X-G2FJ-4RJ6) ===
+2026-10-18 21:08:03,634 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:08:04,977 INFO __main__: === localizing entry-00464 (GHSA-Q2HG-643C-GW8H) ===
+2026-10-18 21:08:06,774 INFO httpx: HTTP Request: GET https://codeload.github.com/apache/airflow/tar.gz/df4cb30b116c862
+8afc465876e08d58f2bcb897b "HTTP/1.1 200 OK"
+2026-10-18 21:13:06,934 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+
+run_id: 20261018T192139-94a760
+covered advisories: 9/184
+covered report_ids: ['GHSA-4X5P-F36R-MXXR', 'GHSA-5H2M-4Q8J-PQPJ', 'GHSA-6QV9-48XG-FC7F', 'GHSA-8C4J-F57C-35CF', 'GHSA-9379-MWVR-7WXX', 'GHSA-C5CP-VX83-JHQX', 'GHSA-JM6W-M3J8-898G', 'GHSA-Q56X-G2FJ-4RJ6', 'GHSA-VV7Q-7JX5-F767']
+manifest: artifacts\course_exam\vulngym_batch/manifest.json

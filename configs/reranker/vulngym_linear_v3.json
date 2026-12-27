@@ -1,0 +1,136 @@
+{
+  "schema": "reranker/1",
+  "version": "vulngym_linear_v3",
+  "feature_names": [
+    "branch_support",
+    "dual_consensus",
+    "ensemble_consensus",
+    "ast_anchor",
+    "graph_mitm",
+    "route_slice_tier",
+    "unguarded_signal",
+    "same_file",
+    "snap_distance",
+    "sink_risk",
+    "rrf_score",
+    "neural_rerank_score",
+    "heuristic_score"
+  ],
+  "weights": {
+    "branch_support": -0.258283,
+    "dual_consensus": 0.183115,
+    "ensemble_consensus": 0.0,
+    "ast_anchor": 0.0,
+    "graph_mitm": -0.45884,
+    "route_slice_tier": 0.02219,
+    "unguarded_signal": -0.076019,
+    "same_file": 0.41087,
+    "snap_distance": -0.017497,
+    "sink_risk": -0.336198,
+    "rrf_score": 0.829266,
+    "neural_rerank_score": 0.9899,
+    "heuristic_score": 0.408134
+  },
+  "intercept": -5.368952,
+  "normalization": {
+    "branch_support": {
+      "mean": 0.310982,
+      "std": 0.107362
+    },
+    "dual_consensus": {
+      "mean": 0.063168,
+      "std": 0.243265
+    },
+    "ensemble_consensus": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "ast_anchor": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "graph_mitm": {
+      "mean": 0.086492,
+      "std": 0.281089
+    },
+    "route_slice_tier": {
+      "mean": 0.139456,
+      "std": 0.224232
+    },
+    "unguarded_signal": {
+      "mean": 0.525753,
+      "std": 0.492971
+    },
+    "same_file": {
+      "mean": 0.341108,
+      "std": 0.474082
+    },
+    "snap_distance": {
+      "mean": 0.47036,
+      "std": 0.490776
+    },
+    "sink_risk": {
+      "mean": 0.01516,
+      "std": 0.110584
+    },
+    "rrf_score": {
+      "mean": 0.251202,
+      "std": 0.16824
+    },
+    "neural_rerank_score": {
+      "mean": 0.223913,
+      "std": 0.296194
+    },
+    "heuristic_score": {
+      "mean": 5.302488,
+      "std": 2.323016
+    }
+  },
+  "training": {
+    "source_runs": [
+      "2026-12-11-conquest-batch1",
+      "2026-12-11-conquest-batch2",
+      "2026-12-11-conquest-batch3"
+    ],
+    "candidates": 1029,
+    "positives": 18,
+    "repo_groups": 10,
+    "group_kfold": {
+      "folds": 4,
+      "hit_at_5": 0.875,
+      "precision_at_5": 0.275,
+      "recall_vs_possible": 0.575
+    },
+    "holdout_run": "2026-12-11-uncovered20-p6-semantic-neural-skeptic",
+    "holdout": {
+      "run": "2026-12-11-uncovered20-p6-semantic-neural-skeptic",
+      "candidates": 476,
+      "positives": 10,
+      "v3": {
+        "groups": 5,
+        "hit_at_5": 1.0,
+        "precision_at_5": 0.24,
+        "recall_vs_possible": 0.7
+      },
+      "v2": {
+        "groups": 5,
+        "hit_at_5": 0.2,
+        "precision_at_5": 0.04,
+        "recall_vs_possible": 0.2
+      },
+      "heuristic_order": {
+        "groups": 5,
+        "hit_at_5": 1.0,
+        "precision_at_5": 0.24,
+        "recall_vs_possible": 0.7
+      },
+      "bge_reranker_score_only": {
+        "groups": 5,
+        "hit_at_5": 1.0,
+        "precision_at_5": 0.24,
+        "recall_vs_possible": 0.7
+      }
+    },
+    "holdout_beats_heuristic": false
+  }
+}

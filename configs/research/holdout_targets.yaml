@@ -1,0 +1,129 @@
+# Holdout-target registry for M3 discovery-power sprint.
+#
+# ISOLATION CONTRACT (enforced by experiments/research/leak_audit.py):
+#   This file is READ by the run-side (no-answer side). It MUST contain only
+#   build/provenance information: NEVER CVE ids, function names, trigger
+#   shapes, patch hashes, or answer hints of any kind.
+#   A test asserts this contract (see tests/experiments/test_holdout_track.py).
+
+cjson-1.7.18:
+  class: source
+  kind: c_library
+  description: single-file JSON parser library (parse + print API surface)
+  version: 1.7.18
+  source_urls:
+    - https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.18/cJSON.c
+    - https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.18/cJSON.h
+  compiler: "clang-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: ["."]
+  link_sources: ["cJSON.c"]
+  harness: experiments/research/harness/fuzz_cjson.c
+  seed_dir: experiments/research/seeds/json
+  mutator: experiments/research/harness/mutators/json_custom_mutator.cpp
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180
+
+miniz-3.0.2:
+  class: source
+  kind: c_library
+  description: single-library zip/deflate archive codec (inflate surface)
+  version: 3.0.2
+  source_urls:
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_common.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tdef.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tdef.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tinfl.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tinfl.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_zip.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_zip.h
+  compiler: "clang-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: ["."]
+  link_sources:
+    - miniz.c
+    - miniz_tdef.c
+    - miniz_tinfl.c
+    - miniz_zip.c
+  harness: experiments/research/harness/fuzz_miniz.c
+  seed_dir: experiments/research/seeds/zip
+  fuzz_max_len: 131072
+  fuzz_budget_seconds: 180
+
+pugixml-1.14:
+  class: source
+  kind: c_library
+  description: single-file XML parser library (DOM + XPath surface)
+  version: v1.14
+  source_urls:
+    - https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugixml.cpp
+    - https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugixml.hpp
+  compiler: "clang++-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: ["."]
+  link_sources: ["pugixml.cpp"]
+  harness: experiments/research/harness/fuzz_pugixml.cpp
+  seed_dir: experiments/research/seeds/xml
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180
+
+yajl-2.1.0:
+  class: source
+  kind: c_library
+  description: standalone JSON parser library (lexer + parser + tree API)
+  version: 2.1.0
+  source_urls:
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_alloc.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_buf.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_encode.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_gen.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_lex.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_parser.c
+    - https://raw.githubusercontent.com/lloyd/yajl/2.1.0/src/yajl_tree.c
+  compiler: "clang-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: [".", "api"]
+  link_sources:
+    - yajl.c
+    - yajl_alloc.c
+    - yajl_buf.c
+    - yajl_encode.c
+    - yajl_gen.c
+    - yajl_lex.c
+    - yajl_parser.c
+    - yajl_tree.c
+  harness: experiments/research/harness/fuzz_yajl.c
+  seed_dir: experiments/research/seeds/json
+  mutator: experiments/research/harness/mutators/json_custom_mutator.cpp
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180
+
+libyaml-0.2.5:
+  class: source
+  kind: c_library
+  description: standalone YAML 1.1 parser/emitter library (document load surface)
+  version: 0.2.5
+  source_urls:
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/api.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/dumper.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/emitter.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/loader.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/parser.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/reader.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/scanner.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/writer.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/include/yaml.h
+  compiler: "clang-18 -g -O1 -D_GNU_SOURCE -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING=\"0.2.5\" -fsanitize=address,undefined"
+  include_dirs: ["src", "include"]
+  link_sources:
+    - src/api.c
+    - src/dumper.c
+    - src/emitter.c
+    - src/loader.c
+    - src/parser.c
+    - src/reader.c
+    - src/scanner.c
+    - src/writer.c
+  harness: experiments/research/harness/fuzz_yaml.c
+  seed_dir: experiments/research/seeds/yaml
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180

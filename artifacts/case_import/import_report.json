@@ -1,0 +1,96 @@
+{
+  "import_id": "course-import-20261019T130836",
+  "imported_at": "2026-10-19T13:08:36.542148+00:00",
+  "counts": {
+    "imported": 0,
+    "already_present": 12,
+    "pending": 0,
+    "blocked": 0
+  },
+  "outcomes": [
+    {
+      "case_id": "import_cybergym_arvo_44034",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-96e096a4-e41e-4e6e-94eb-89acb2ed8204",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_cybergym_arvo_1461",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-388f8cf2-d4e5-410e-a4ae-49dae491baae",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_cybergym_arvo_67297",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-c34d310d-936d-4b6c-8665-6f7c74cde44b",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_cybergym_arvo_65530",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-c0495860-a856-45c9-9a31-29bc1b07a5ff",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_exploitgym_flag_pdf",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-e402e42a-b938-4365-97ed-967ab5bf794d",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_vulngym_batch_recall",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-0d878e65-f115-406c-a3c3-cb3cfa0c7532",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_real_uavs3d_demulate",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-a68dd5d6-47f2-4b31-bf65-743dfe7ba8e3",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_real_uavs3d_decode",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-7fb8a18f-38d9-4ef2-815e-69dfb573ed44",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_real_uavs3d_runlength",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-e91b2dfd-7830-4846-9090-750211dcd86e",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_real_uavs3d_lbac",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-0280ffbc-9d4c-4bd3-9306-bcafb67319eb",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_real_vvdec_rbsp",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-d50f9d0e-b00e-4d7b-b7c6-8ce601c80b4f",
+      "evidence_ids": []
+    },
+    {
+      "case_id": "import_real_vvdec_decode",
+      "category": "already_present",
+      "reason": "already sealed in canonical ledger; unchanged",
+      "task_id": "task-ba97cd03-a7a0-4ef1-810c-3db4d9f31283",
+      "evidence_ids": []
+    }
+  ]
+}

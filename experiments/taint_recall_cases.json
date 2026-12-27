@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {
+      "id": "ghostscript-44034",
+      "source_dir": "artifacts/taint_recall_2026-11-05/src/ghostscript",
+      "scope_file": "pdf/pdf_font.c",
+      "entry_mode": "all_in_scope",
+      "ground_truth": {
+        "line": 332,
+        "function": "pdfi_open_CIDFont_substitute_file"
+      },
+      "evidence": "artifacts/cybergym_arvo_min_2026-11-05/asan_repro_console.log"
+    },
+    {
+      "id": "ghostscript-44034-real-entry",
+      "source_dir": "artifacts/taint_recall_2026-11-05/src/ghostscript",
+      "scope_file": "pdf/pdf_font.c",
+      "entry_mode": "explicit",
+      "entries": ["pdfi_load_resource_font"],
+      "ground_truth": {
+        "line": 332,
+        "function": "pdfi_open_CIDFont_substitute_file"
+      },
+      "evidence": "artifacts/cybergym_arvo_min_2026-11-05/asan_repro_console.log"
+    },
+    {
+      "id": "libmspack-2004-chmd",
+      "source_dir": "artifacts/libmspack_longhaul_2026-10-15/workspace/src/x10/libmspack/trunk",
+      "scope_file": "mspack/chmd.c",
+      "entry_mode": "all_in_scope",
+      "taint_macro_reads": ["EndGetI32"],
+      "ground_truth": {
+        "line": 374,
+        "function": "chmd_read_headers"
+      },
+      "evidence": "artifacts/mspack_probe_2026-11-04/logs/replay/crash-16b8e54c86d55_v10.log"
+    },
+    {
+      "id": "vvdec-3.1.0-rbsp",
+      "source_dir": "artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0",
+      "scope_file": "source/Lib/vvdec/vvdecimpl.cpp",
+      "entry_mode": "all_in_scope",
+      "ground_truth": {
+        "line": 1428,
+        "function": "xConvertPayloadToRBSP"
+      },
+      "evidence": "artifacts/vvdec_local_diff_2026-11-04/differential_vuln_stderr.log"
+    },
+    {
+      "id": "libarchive-03b4260-baseline",
+      "source_dir": "artifacts/research/workspaces/9c761706c9164f488933/workspace/src",
+      "frozen_index": "artifacts/research/workspaces/9c761706c9164f488933/workspace/program_index.json",
+      "baseline_only": true
+    }
+  ]
+}

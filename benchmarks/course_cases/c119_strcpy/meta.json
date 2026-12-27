@@ -1,0 +1,12 @@
+{
+  "case_id": "c119_strcpy",
+  "cwe_id": "CWE-119",
+  "title": "Unbounded strcpy into fixed heap buffer",
+  "family": "buffer_copy_overflow",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "heap-buffer-overflow",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

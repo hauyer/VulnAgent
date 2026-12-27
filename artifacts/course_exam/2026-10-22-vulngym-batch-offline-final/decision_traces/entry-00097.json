@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00097",
+    "report_id": "GHSA-R277-3XC5-C79V",
+    "project": "AutoGPT",
+    "vuln_title": "AutoGPT BlockInstallationBlock 禁用绕过导致远程代码执行 - v1.py",
+    "category": "业务逻辑/BL-AGENT-CAPABILITY(AI/Agent能力边界绕过)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "683b3bd94de844504d0bb0cabda57b539e2bcc2a4d9d7f8d801a337edc8d53db",
+      "bytes": 158690504
+    },
+    "static_scan": {
+      "n_files": 1234,
+      "top": [
+        {
+          "file": "autogpt_platform/frontend/public/gtag.js",
+          "score": 372,
+          "n_sink": 3,
+          "hint_tier": false
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/v1.py",
+          "score": 306,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/blocks/google/sheets.py",
+          "score": 144,
+          "n_sink": 5,
+          "hint_tier": false
+        },
+        {
+          "file": "autogpt_platform/backend/backend/util/service.py",
+          "score": 135,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/cli/oauth_tool.py",
+          "score": 130,
+          "n_sink": 4,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/util/service_test.py",
+          "score": 129,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/store/routes.py",
+          "score": 119,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/autogpt_libs/autogpt_libs/auth/dependencies_test.py",
+          "score": 116,
+          "n_sink": 0,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

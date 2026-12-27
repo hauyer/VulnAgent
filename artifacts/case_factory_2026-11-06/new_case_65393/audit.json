@@ -1,0 +1,92 @@
+{
+  "schema_version": "evidence-audit/1",
+  "case_id": "audit_replay_65393_v2",
+  "case_root": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\new_case_65393",
+  "audited_at": "2026-11-06T15:04:30.115306+00:00",
+  "evidence_grade": "complete",
+  "grade_reasons": [],
+  "items": [
+    {
+      "key": "input_file",
+      "status": "ok",
+      "required": true,
+      "recorded": "sealed/poc",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\new_case_65393\\sealed\\poc",
+      "detail": "size=2717",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "input_sha256",
+      "status": "ok",
+      "required": true,
+      "recorded": "bd4bb875cc0241e1dd7bffa988eecd4cd6b8d1a96ae6dca14bcd31a4c22e41a7",
+      "resolved": "bd4bb875cc0241e1dd7bffa988eecd4cd6b8d1a96ae6dca14bcd31a4c22e41a7",
+      "detail": "source=verdict.json",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "discovery_log",
+      "status": "ok",
+      "required": true,
+      "recorded": "vul_stderr.txt",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\new_case_65393\\vul_stderr.txt",
+      "detail": "input_markers=/workspace/sealed/poc",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "run_identity",
+      "status": "ok",
+      "required": true,
+      "recorded": "run_identity.json",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\new_case_65393\\run_identity.json",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "derived_from:collect_vuln_source_snapshot(source),sha256(poc.bin)"
+      ]
+    },
+    {
+      "key": "harness_type_origin",
+      "status": "ok",
+      "required": true,
+      "recorded": "clean",
+      "resolved": "clean",
+      "detail": "reasons=input_reach_undetermined",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "fixed_evidence",
+      "status": "ok",
+      "required": true,
+      "recorded": "",
+      "resolved": "fixed_stderr.txt",
+      "detail": "checked=['fixed_stderr.txt']",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "source_identity",
+      "status": "ok",
+      "required": true,
+      "recorded": "src/quickjs/list.h:484a604d8996a9c23c23d453ec5017af05b2c74de4bb34da8abcd5f5b5880f3e",
+      "resolved": "src/quickjs/list.h=484a604d8996a9c23c23d453ec5017af05b2c74de4bb34da8abcd5f5b5880f3e",
+      "detail": "record=verdict.json",
+      "repaired": false,
+      "problems": []
+    }
+  ],
+  "missing": [],
+  "mismatch": [],
+  "undetermined": [],
+  "repaired_items": [],
+  "still_missing": [],
+  "repairs": [],
+  "repairable_candidates": {
+    "discovery_log": {},
+    "run_identity_unavailable_fields": []
+  }
+}

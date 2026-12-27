@@ -1,0 +1,207 @@
+[
+  {
+    "run_id": "20261027T124132-ffaa14",
+    "entry_id": "entry-00065",
+    "report_id": "GHSA-FJH6-8679-9PCH",
+    "project": "FlowiseAI/Flowise",
+    "vuln_title": "Flowise 修改密码接口缺失旧密码验证导致账户接管（CWE-620 / GHSA-fjh6-8679-9pch）",
+    "category": "业务逻辑/BL-WORKFLOW-VIOLATION(业务流程/状态机违规)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "8a322952bebc1564d447000c89ff27e17f553c6d881ff093b445e43535ce2a19",
+      "bytes": 23038371
+    },
+    "static_scan": {
+      "n_files": 169,
+      "top": [
+        {
+          "file": "packages/components/nodes/chatmodels/ChatGoogleGenerativeAI/FlowiseChatGoogleGenerativeAI.ts",
+          "score": 47,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "packages/ui/src/views/chatflows/APICodeDialog.jsx",
+          "score": 44,
+          "n_sink": 8,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/components/nodes/tools/GoogleDocs/core.ts",
+          "score": 33,
+          "n_sink": 9,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/ui/src/views/chatmessage/audio-recording.js",
+          "score": 27,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/ui/src/views/vectorstore/VectorStoreDialog.jsx",
+          "score": 21,
+          "n_sink": 3,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/ui/src/views/docstore/DocStoreAPIDialog.jsx",
+          "score": 19,
+          "n_sink": 3,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/components/nodes/chatmodels/ChatGoogleGenerativeAI/utils/common.ts",
+          "score": 16,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/ui/src/ui-component/button/FlowListMenu.jsx",
+          "score": 16,
+          "n_sink": 3,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "reasoning_effort": "high",
+      "max_output_tokens": 4096,
+      "call_id": "057f784ff0bb4101b7bc6a730d89ae33",
+      "call_status": "valid_empty_picks",
+      "request_attempted": true,
+      "provider_response_received": true,
+      "location_range_parsing": {
+        "status": "available",
+        "range_values_seen": 0,
+        "range_values_scorable": 0
+      },
+      "call_refs": [
+        {
+          "call_id": "057f784ff0bb4101b7bc6a730d89ae33",
+          "record_sha256": "aa0aa6f5967a533e3d49b8e25622c7d9749a76fa1eab60e8b3241d5bbc99ad55",
+          "path": "model_calls.jsonl",
+          "line": 1,
+          "artifact_path": "model_calls/057f784ff0bb4101b7bc6a730d89ae33.json",
+          "artifact_sha256": "df0c2e83885761e2acaab647fe977d33227d1a5190999b347a9cb9d87813a258"
+        }
+      ],
+      "context_manifest_id": "fa1a240a2928a135a7cf6af6107e8936918aed4ee75025dcd7d9593277b90013",
+      "context_manifest_ref": {
+        "context_manifest_id": "fa1a240a2928a135a7cf6af6107e8936918aed4ee75025dcd7d9593277b90013",
+        "path": "context_manifests/fa1a240a2928a135a7cf6af6107e8936918aed4ee75025dcd7d9593277b90013.json",
+        "sha256": "79680fd75eb7347a460de245986f7630180cabcacadefd46c6e481dd59dab007"
+      },
+      "context_manifest_error": null,
+      "call_persistence_error": null,
+      "input_sha256": "fb1acdc085816e05dd06786c94ed208ce345a28c4be755139ae5aa7dd7b9cb13",
+      "response_sha256": "a1667d0be9e34bb8406360e8d6745a6dcfb8530ae29f716a0921deba082265af",
+      "response_chars": 42,
+      "parse_status": "valid_empty_picks",
+      "parse_issues": [],
+      "fallback_action": "deterministic_synthesis_and_static_augmentation",
+      "downstream_consumer": "synthesize_findings",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": {
+        "prompt_tokens": 2657,
+        "completion_tokens": 1424,
+        "total_tokens": 4081,
+        "cached_prompt_tokens": 0,
+        "cost": 0.00125295,
+        "currency": "USD",
+        "cost_is_estimate": true
+      },
+      "error": null
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 444,
+      "duplicate_candidates_removed": 0,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 344,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 24,
+        "samefile": 60
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 38,
+        "funccluster": 24,
+        "samefile": 38
+      },
+      "cap_saturated": true,
+      "n_before_endpoint_relation": 200,
+      "n_after_endpoint_relation": 0,
+      "endpoint_relation": {
+        "schema_version": 1,
+        "status": "unavailable_no_explicit_http_routes",
+        "parser": "source_project_python_callgraph",
+        "source_snapshot_id": "8a322952bebc1564d447000c89ff27e17f553c6d881ff093b445e43535ce2a19",
+        "source_commit": "1ae1638ed972bcc913611ae9268a972d0ae127ec",
+        "project_identity": "https://github.com/FlowiseAI/Flowise",
+        "route_entry_count": 0,
+        "ast_sink_call_count": 0,
+        "parse_unavailable_files": [],
+        "source_parse_errors": 0,
+        "source_truncated_files": 2,
+        "input_candidate_count": 200,
+        "resolved_candidate_count": 0,
+        "exploration_candidate_count": 200,
+        "counts": {
+          "resolved": 0,
+          "unknown_route": 200,
+          "unknown_sink": 0,
+          "unknown_call_path": 0,
+          "source_identity_mismatch": 0,
+          "parse_unavailable": 0,
+          "duplicate_resolved_pair": 0
+        }
+      },
+      "endpoint_relation_evidence_count": 0,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 0,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 0,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": false,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {},
+      "n_findings": 0
+    },
+    "endpoint_relation": {
+      "schema_version": 1,
+      "status": "unavailable_no_explicit_http_routes",
+      "parser": "source_project_python_callgraph",
+      "source_snapshot_id": "8a322952bebc1564d447000c89ff27e17f553c6d881ff093b445e43535ce2a19",
+      "source_commit": "1ae1638ed972bcc913611ae9268a972d0ae127ec",
+      "project_identity": "https://github.com/FlowiseAI/Flowise",
+      "route_entry_count": 0,
+      "ast_sink_call_count": 0,
+      "parse_unavailable_files": [],
+      "source_parse_errors": 0,
+      "source_truncated_files": 2,
+      "input_candidate_count": 200,
+      "resolved_candidate_count": 0,
+      "exploration_candidate_count": 200,
+      "counts": {
+        "resolved": 0,
+        "unknown_route": 200,
+        "unknown_sink": 0,
+        "unknown_call_path": 0,
+        "source_identity_mismatch": 0,
+        "parse_unavailable": 0,
+        "duplicate_resolved_pair": 0
+      },
+      "output_candidate_count": 0,
+      "evidence": [],
+      "exploration_count": 200,
+      "exploration_artifact": "endpoint_exploration.jsonl"
+    }
+  }
+]

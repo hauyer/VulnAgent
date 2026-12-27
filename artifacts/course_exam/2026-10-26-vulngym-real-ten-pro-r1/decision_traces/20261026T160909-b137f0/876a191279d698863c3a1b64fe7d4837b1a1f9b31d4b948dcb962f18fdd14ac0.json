@@ -1,0 +1,11 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00333",
+    "report_id": "GHSA-69FQ-XP46-6X23",
+    "project": "aquasecurity/trivy",
+    "vuln_title": "Trivy 生态供应链攻击 - 多组件恶意代码注入 (CVE-2026-33634) - trivy-action:<malicious commit>:entrypoint.sh",
+    "category": "供应链攻击/嵌入恶意代码",
+    "snapshot_error": "RuntimeError: git shallow fetch failed: git -C artifacts\\course_exam\\2026-10-26-vulngym-real-ten-pro-r1\\source_cache\\aquasecurity__trivy__1885610c6a34\\extracted\\git_clone checkout FETCH_HEAD -- :: error: unable to create file pkg/dependency/parser/java/pom/testdata/repository-for-settings-repo/org/example/example-api/1.7.30/example-api-1.7.30.pom: Filename too long\nerror: unable to create file pkg/dependency/parser/java/pom/testdata/repository/org/example/example-child-parent/2.0.0/example-ch"
+  }
+]

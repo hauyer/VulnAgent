@@ -1,0 +1,23 @@
+cwe: CWE-122
+name: 堆缓冲区越界（写，直接下标/拷贝）
+languages: [c, cpp]
+surfaces: [数组索引, 堆写入, 变长结构]
+code_smells:
+  - "索引由输入值直接驱动且与分配大小无比较"
+  - "p[n] = v 其中 n 来自输入、分配 size 与 n 无关联"
+  - "memcpy 长度超过先前 malloc 的容量"
+static_seeds:
+  - "codeql: tainted index used in store to heap array"
+  - "codeql: memcpy length exceeds allocation size"
+input_strategy: "大索引/长度字段（0x7fffffff、size+1、size*2）；二进制小端/大端索引字段"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "ERROR: AddressSanitizer: heap-buffer-overflow (write)"
+triage_checklist:
+  - "越界写发生在目标库代码而非 harness"
+  - "索引/长度是否可控且未与分配容量比较"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "写入前有容量检查（index < capacity）"
+  - "分配大小被 clamp 到合理上界"
+case_refs: []

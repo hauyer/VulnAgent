@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00419",
+    "report_id": "GHSA-JJHC-V7C2-5HH6",
+    "project": "litellm",
+    "vuln_title": "litellm JWT 认证缓存键碰撞导致身份认证绕过",
+    "category": "业务逻辑/BL-AUTH-BYPASS(身份认证绕过)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "823747c2ec7374399b10786dfa7c1e777aae6d347177f41c2533d8810d1ee9fe",
+      "bytes": 232414410
+    },
+    "static_scan": {
+      "n_files": 1636,
+      "top": [
+        {
+          "file": "litellm/llms/custom_httpx/llm_http_handler.py",
+          "score": 1413,
+          "n_sink": 66,
+          "hint_tier": false
+        },
+        {
+          "file": "litellm/proxy/proxy_server.py",
+          "score": 1075,
+          "n_sink": 126,
+          "hint_tier": true
+        },
+        {
+          "file": "litellm/utils.py",
+          "score": 605,
+          "n_sink": 6,
+          "hint_tier": false
+        },
+        {
+          "file": "litellm/proxy/pass_through_endpoints/pass_through_endpoints.py",
+          "score": 497,
+          "n_sink": 19,
+          "hint_tier": true
+        },
+        {
+          "file": "litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py",
+          "score": 471,
+          "n_sink": 12,
+          "hint_tier": true
+        },
+        {
+          "file": "litellm/proxy/management_endpoints/key_management_endpoints.py",
+          "score": 462,
+          "n_sink": 24,
+          "hint_tier": true
+        },
+        {
+          "file": "litellm/router.py",
+          "score": 441,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "litellm/types/utils.py",
+          "score": 416,
+          "n_sink": 0,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

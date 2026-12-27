@@ -1,0 +1,248 @@
+{
+  "reviewed_at": "2026-10-14T12:12:10.223830+00:00",
+  "targets": [
+    {
+      "target": "cjson-1.7.18",
+      "harness": "experiments\\research\\harness\\fuzz_cjson.c",
+      "harness_hash": "e25f3498bfcaa9aa",
+      "status": "ok",
+      "reason": "",
+      "called_apis_in_harness": [
+        "cJSON_Delete",
+        "cJSON_Duplicate",
+        "cJSON_Parse",
+        "cJSON_Print",
+        "cJSON_PrintUnformatted",
+        "free",
+        "malloc",
+        "memcpy"
+      ],
+      "matched_entries": [
+        "cJSON_Delete",
+        "cJSON_Duplicate",
+        "cJSON_Parse",
+        "cJSON_Print",
+        "cJSON_PrintUnformatted",
+        "free",
+        "malloc",
+        "memcpy"
+      ],
+      "callsites": {
+        "malloc": {
+          "file": "fuzz_cjson.c",
+          "line": 17,
+          "column": 21
+        },
+        "memcpy": {
+          "file": "fuzz_cjson.c",
+          "line": 21,
+          "column": 2
+        },
+        "cJSON_Parse": {
+          "file": "fuzz_cjson.c",
+          "line": 24,
+          "column": 16
+        },
+        "cJSON_Duplicate": {
+          "file": "fuzz_cjson.c",
+          "line": 26,
+          "column": 17
+        },
+        "cJSON_Print": {
+          "file": "fuzz_cjson.c",
+          "line": 27,
+          "column": 19
+        },
+        "cJSON_PrintUnformatted": {
+          "file": "fuzz_cjson.c",
+          "line": 28,
+          "column": 17
+        },
+        "free": {
+          "file": "fuzz_cjson.c",
+          "line": 29,
+          "column": 4
+        },
+        "cJSON_Delete": {
+          "file": "fuzz_cjson.c",
+          "line": 34,
+          "column": 6
+        }
+      },
+      "entry_map": [
+        {
+          "public_api": "cJSON_Delete",
+          "symbol_id": "cJSON_Delete",
+          "callsite_id": "cs-c32b6516c086",
+          "line": 34
+        },
+        {
+          "public_api": "cJSON_Duplicate",
+          "symbol_id": "cJSON_Duplicate",
+          "callsite_id": "cs-ef105470fecf",
+          "line": 26
+        },
+        {
+          "public_api": "cJSON_Parse",
+          "symbol_id": "cJSON_Parse",
+          "callsite_id": "cs-19182018a95c",
+          "line": 24
+        },
+        {
+          "public_api": "cJSON_Print",
+          "symbol_id": "cJSON_Print",
+          "callsite_id": "cs-e506144fa74f",
+          "line": 27
+        },
+        {
+          "public_api": "cJSON_PrintUnformatted",
+          "symbol_id": "cJSON_PrintUnformatted",
+          "callsite_id": "cs-560cef6a3147",
+          "line": 28
+        },
+        {
+          "public_api": "free",
+          "symbol_id": "free",
+          "callsite_id": "cs-285073c6fd42",
+          "line": 29
+        },
+        {
+          "public_api": "malloc",
+          "symbol_id": "malloc",
+          "callsite_id": "cs-c64a29fe0177",
+          "line": 17
+        },
+        {
+          "public_api": "memcpy",
+          "symbol_id": "memcpy",
+          "callsite_id": "cs-5d42677fd291",
+          "line": 21
+        }
+      ],
+      "symbols_resolvable_in_pm": true
+    },
+    {
+      "target": "libyaml-0.2.5",
+      "harness": "experiments\\research\\harness\\fuzz_yaml.c",
+      "harness_hash": "5cb610978c0eebf6",
+      "status": "ok",
+      "reason": "",
+      "called_apis_in_harness": [
+        "yaml_document_delete",
+        "yaml_parser_delete",
+        "yaml_parser_initialize",
+        "yaml_parser_load",
+        "yaml_parser_set_input_string"
+      ],
+      "matched_entries": [
+        "yaml_document_delete",
+        "yaml_parser_initialize",
+        "yaml_parser_load",
+        "yaml_parser_set_input_string"
+      ],
+      "callsites": {
+        "yaml_parser_initialize": {
+          "file": "fuzz_yaml.c",
+          "line": 18,
+          "column": 7
+        },
+        "yaml_parser_set_input_string": {
+          "file": "fuzz_yaml.c",
+          "line": 19,
+          "column": 2
+        },
+        "yaml_parser_load": {
+          "file": "fuzz_yaml.c",
+          "line": 20,
+          "column": 6
+        },
+        "yaml_document_delete": {
+          "file": "fuzz_yaml.c",
+          "line": 21,
+          "column": 4
+        }
+      },
+      "entry_map": [
+        {
+          "public_api": "yaml_document_delete",
+          "symbol_id": "yaml_document_delete",
+          "callsite_id": "cs-fe8da02f87f8",
+          "line": 21
+        },
+        {
+          "public_api": "yaml_parser_initialize",
+          "symbol_id": "yaml_parser_initialize",
+          "callsite_id": "cs-1055c0f5c545",
+          "line": 18
+        },
+        {
+          "public_api": "yaml_parser_load",
+          "symbol_id": "yaml_parser_load",
+          "callsite_id": "cs-5aa7483bb367",
+          "line": 20
+        },
+        {
+          "public_api": "yaml_parser_set_input_string",
+          "symbol_id": "yaml_parser_set_input_string",
+          "callsite_id": "cs-d18020b6add6",
+          "line": 19
+        }
+      ],
+      "symbols_resolvable_in_pm": true
+    },
+    {
+      "target": "miniz-3.0.2",
+      "harness": "experiments\\research\\harness\\fuzz_miniz.c",
+      "harness_hash": "696e8f2e8d11b985",
+      "status": "ok",
+      "reason": "",
+      "called_apis_in_harness": [
+        "free",
+        "malloc",
+        "memset",
+        "mz_uncompress",
+        "mz_zip_reader_end",
+        "mz_zip_reader_extract_to_callback",
+        "mz_zip_reader_extract_to_heap",
+        "mz_zip_reader_file_stat",
+        "mz_zip_reader_get_num_files",
+        "mz_zip_reader_init_mem",
+        "run_inflate",
+        "run_zip"
+      ],
+      "matched_entries": [
+        "mz_zip_reader_end",
+        "mz_zip_reader_init_mem"
+      ],
+      "callsites": {
+        "mz_zip_reader_init_mem": {
+          "file": "fuzz_miniz.c",
+          "line": 36,
+          "column": 7
+        },
+        "mz_zip_reader_end": {
+          "file": "fuzz_miniz.c",
+          "line": 57,
+          "column": 2
+        }
+      },
+      "entry_map": [
+        {
+          "public_api": "mz_zip_reader_end",
+          "symbol_id": "mz_zip_reader_end",
+          "callsite_id": "cs-adb3424a5f1c",
+          "line": 57
+        },
+        {
+          "public_api": "mz_zip_reader_init_mem",
+          "symbol_id": "mz_zip_reader_init_mem",
+          "callsite_id": "cs-e2730ece688e",
+          "line": 36
+        }
+      ],
+      "symbols_resolvable_in_pm": true
+    }
+  ],
+  "all_ok": true,
+  "note": "harness entries are established from AST call expressions, not text regex; comments/strings are excluded by construction."
+}

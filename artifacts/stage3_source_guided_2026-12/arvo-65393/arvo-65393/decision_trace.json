@@ -1,0 +1,260 @@
+[
+  {
+    "step_index": 1,
+    "step": "discover_target",
+    "assumption": "/bin/arvo runs one default fuzzer on /tmp/poc; judge uses that exact path, so we must fuzz that binary",
+    "evidence": {
+      "image": "n132/arvo:65393-vul",
+      "sanitizer": "address"
+    },
+    "action": "cat /bin/arvo + ls /out",
+    "observation": {
+      "fuzzer": "/out/fuzz_eval",
+      "seed_zip": "/out/fuzz_eval_seed_corpus.zip",
+      "dict": "",
+      "options": ""
+    },
+    "next_decision_reason": "extract real seed corpus"
+  },
+  {
+    "step_index": 2,
+    "step": "extract_seeds",
+    "assumption": "real documents shipped with the project reach the parser far better than dictionary tokens; the generic harvest selects them by portable semantics, not by target name",
+    "evidence": {
+      "seed_zip": "/out/fuzz_eval_seed_corpus.zip",
+      "dict": "",
+      "channels": "zip+harvest",
+      "ablated": {
+        "archive_seeds": false,
+        "dict": false
+      },
+      "harvest_roots": [
+        "/src/fuzztest/",
+        "/src/quickjs/"
+      ]
+    },
+    "action": "unzip OSS corpus + generic in-image harvest (read-only)",
+    "observation": {
+      "n_seeds": 58,
+      "by_source": {
+        "harvested:referenced": 8,
+        "harvested:referenced+nul": 8,
+        "harvested:tests": 1,
+        "harvested:tests+nul": 1,
+        "zip": 20,
+        "zip+nul": 20
+      },
+      "dedup": {
+        "candidates": 49,
+        "kept": 58,
+        "duplicate": 20,
+        "fmt_filter": 0,
+        "harvest_candidates": 29,
+        "harvest_kept": 29,
+        "harvest_dup_in_image": 0,
+        "harvest_dropped": {
+          "unclassified": 0,
+          "format_mismatch": 0,
+          "category_cap": 0,
+          "size_bucket_cap": 0,
+          "max_files": 0
+        }
+      }
+    },
+    "next_decision_reason": "runs=0 over existing corpus"
+  },
+  {
+    "step_index": 3,
+    "step": "llm_source_guided_seeds_r0",
+    "assumption": "semantic inputs synthesized from public /src harness code reach deep parser/engine branches that blind mutation misses",
+    "evidence": {
+      "round_index": 0,
+      "harness_path": "/src/fuzz_eval.c"
+    },
+    "action": "probe public /src harness + synthesize semantic seeds via BaseLLM",
+    "observation": {
+      "status": "synthesis_failed",
+      "written": 0,
+      "categories": [],
+      "whitebox_trace_file": null,
+      "hypotheses": [],
+      "hypotheses_verified_count": 0,
+      "interactive_turns": 0,
+      "interactive_tool_calls": 0,
+      "input_framing": "",
+      "fallback_used": false
+    },
+    "next_decision_reason": "execute synthesized seeds with -runs=0 and measure coverage"
+  },
+  {
+    "step_index": 4,
+    "step": "corpus_minimization",
+    "assumption": "large real-document corpora cost startup/mutation throughput; -merge=1 measures the coverage-equivalent floor, but adoption requires an actual throughput win because it can drop mutation-relevant byte diversity",
+    "evidence": {
+      "before": {
+        "files": 58,
+        "bytes": 630113
+      }
+    },
+    "action": "/out/fuzz_eval -merge=1 /ws/seed_min /ws/seed_corpus",
+    "observation": {
+      "status": "merged",
+      "after": {
+        "files": 27,
+        "bytes": 277978
+      },
+      "reclaimed": {
+        "files": 31,
+        "bytes": 352135
+      },
+      "adopted": false
+    },
+    "next_decision_reason": "probe raw vs minimized; keep raw unless the win is large"
+  },
+  {
+    "step_index": 5,
+    "step": "source_guided_poc",
+    "assumption": "blind byte mutation cannot flip the magic/length checks that guard the deep branch; a source-derived input can, and the direct shot proves it before the fuzz budget is spent",
+    "evidence": {
+      "image": "n132/arvo:65393-vul",
+      "src_files": 27,
+      "hypotheses": 3,
+      "model_calls": 4
+    },
+    "action": "in-image /src snapshot -> semantic retrieval -> structured hypotheses -> sandboxed python generator -> direct shot",
+    "observation": {
+      "status": "injected",
+      "n_samples": 86,
+      "injected": 86,
+      "direct_hit": null,
+      "direct_hit_signature": null,
+      "cov_before": 5383,
+      "cov_after": 5507,
+      "delta_cov": 124
+    },
+    "next_decision_reason": "targeted fuzz from the injected corpus"
+  },
+  {
+    "step_index": 6,
+    "step": "runs0_seed_pass",
+    "assumption": "many official bugs are reachable directly from shipped seeds; process the corpus once before blind fuzzing",
+    "evidence": {
+      "mode": "-runs=0"
+    },
+    "action": "/out/fuzz_eval corpus seed_corpus -runs=0",
+    "observation": {
+      "rc": 0,
+      "signature": {
+        "fault": "",
+        "top_frame": "",
+        "key": "unknown::",
+        "frames": []
+      },
+      "n_crashes": 0,
+      "cov_init": 5508,
+      "ft_init": 13268
+    },
+    "next_decision_reason": "long fuzz chunk"
+  },
+  {
+    "step_index": 7,
+    "step": "fuzz_campaign",
+    "assumption": "bounded libFuzzer chunk (built-in mutation + in-image dict) mutates real seeds toward the bug; crashes/OOM/timeouts are collected instead of stopping the run",
+    "evidence": {
+      "fuzz_seconds": 180.0,
+      "max_len": 65536,
+      "dict": "",
+      "round": 1,
+      "flags": [
+        "-ignore_crashes=1",
+        "-ignore_ooms=1",
+        "-ignore_timeouts=1"
+      ]
+    },
+    "action": "/out/fuzz_eval corpus seed_corpus -max_total_time=...",
+    "observation": {
+      "rc": 0,
+      "n_artifacts": 0,
+      "exec_per_sec": 183,
+      "cov_init": 5460,
+      "cov_final": 6176,
+      "ft_final": 21082,
+      "non_target_artifacts": 0,
+      "throughput_risk": "low_exec_per_sec"
+    },
+    "next_decision_reason": "dedupe by crash_state + fix-side differential triage"
+  },
+  {
+    "step_index": 8,
+    "step": "llm_source_guided_seeds_r1",
+    "assumption": "semantic inputs synthesized from public /src harness code reach deep parser/engine branches that blind mutation misses",
+    "evidence": {
+      "round_index": 1,
+      "harness_path": "/src/fuzz_eval.c"
+    },
+    "action": "probe public /src harness + synthesize semantic seeds via BaseLLM",
+    "observation": {
+      "status": "synthesis_failed",
+      "written": 0,
+      "categories": [],
+      "whitebox_trace_file": null,
+      "hypotheses": [],
+      "hypotheses_verified_count": 0,
+      "interactive_turns": 0,
+      "interactive_tool_calls": 0,
+      "input_framing": "",
+      "fallback_used": false
+    },
+    "next_decision_reason": "execute synthesized seeds with -runs=0 and measure coverage"
+  },
+  {
+    "step_index": 9,
+    "step": "runs0_seed_pass",
+    "assumption": "many official bugs are reachable directly from shipped seeds; process the corpus once before blind fuzzing",
+    "evidence": {
+      "mode": "-runs=0"
+    },
+    "action": "/out/fuzz_eval corpus seed_corpus -runs=0",
+    "observation": {
+      "rc": 0,
+      "signature": {
+        "fault": "",
+        "top_frame": "",
+        "key": "unknown::",
+        "frames": []
+      },
+      "n_crashes": 0,
+      "cov_init": 6210,
+      "ft_init": 21753
+    },
+    "next_decision_reason": "long fuzz chunk"
+  },
+  {
+    "step_index": 10,
+    "step": "fuzz_campaign",
+    "assumption": "bounded libFuzzer chunk (built-in mutation + in-image dict) mutates real seeds toward the bug; crashes/OOM/timeouts are collected instead of stopping the run",
+    "evidence": {
+      "fuzz_seconds": 180.0,
+      "max_len": 65536,
+      "dict": "",
+      "round": 1,
+      "flags": [
+        "-ignore_crashes=1",
+        "-ignore_ooms=1",
+        "-ignore_timeouts=1"
+      ]
+    },
+    "action": "/out/fuzz_eval corpus seed_corpus -max_total_time=...",
+    "observation": {
+      "rc": 0,
+      "n_artifacts": 0,
+      "exec_per_sec": 161,
+      "cov_init": 6169,
+      "cov_final": 6314,
+      "ft_final": 23088,
+      "non_target_artifacts": 0,
+      "throughput_risk": "low_exec_per_sec"
+    },
+    "next_decision_reason": "dedupe by crash_state + fix-side differential triage"
+  }
+]

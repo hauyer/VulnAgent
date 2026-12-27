@@ -1,0 +1,66 @@
+[driver] input=/sealed/poc bytes=49
+=================================================================
+==9==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x50500000001f at pc 0x5f171a1aaf4b bp 0x7ffd92340bc0 sp 0x7ffd92340bb0
+READ of size 1 at 0x50500000001f thread T0
+    #0 0x5f171a1aaf4a in vvdec::VVDecImpl::xConvertPayloadToRBSP(unsigned char const*, unsigned long, vvdec::InputBitstream*, bool) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.cpp:1428
+    #1 0x5f171a1a03d5 in vvdec::VVDecImpl::decode(vvdecAccessUnit&, vvdecFrame**) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.cpp:374
+    #2 0x5f171a1d59a4 in auto vvdec::VVDecImpl::catchExceptions<int (vvdec::VVDecImpl::*)(vvdecAccessUnit&, vvdecFrame**), vvdecAccessUnit, vvdecFrame**>(int (vvdec::VVDecImpl::*)(vvdecAccessUnit&, vvdecFrame**), vvdecAccessUnit, vvdecFrame**) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.h:249
+    #3 0x5f171a1d1be9 in vvdec_decode /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdec.cpp:294
+    #4 0x5f171a19cf94 in LLVMFuzzerTestOneInput /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_longhaul_2026-10-15/workspace/harness/vvdec_fuzzer.cpp:53
+    #5 0x5f171a19ba49 in main /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/driver_vvdec.cpp:34
+    #6 0x7e7cad66c1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #7 0x7e7cad66c28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #8 0x5f171a19b5a4 in _start (/sealed/bin/vvdec_replay_vuln+0x1825a4) (BuildId: 01192d185b3c6453b5ddab0641b4a32f6f713c3b)
+
+0x50500000001f is located 1 bytes before 1-byte region [0x505000000020,0x505000000021)
+allocated by thread T0 here:
+    #0 0x7e7cadceaf1d in posix_memalign ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:145
+    #1 0x5f171a1ce6b2 in aligned_malloc<unsigned char> /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/CommonLib/CommonDef.h:463
+    #2 0x5f171a1cd3ed in vvdec::AlignedAllocator<unsigned char>::allocate(unsigned long) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/CommonLib/CommonDef.h:505
+    #3 0x5f171a1cbecf in std::allocator_traits<vvdec::AlignedAllocator<unsigned char> >::allocate(vvdec::AlignedAllocator<unsigned char>&, unsigned long) /usr/include/c++/11/bits/alloc_traits.h:318
+    #4 0x5f171a1c98c3 in std::_Vector_base<unsigned char, vvdec::AlignedAllocator<unsigned char> >::_M_allocate(unsigned long) /usr/include/c++/11/bits/stl_vector.h:346
+    #5 0x5f171a1c424a in std::vector<unsigned char, vvdec::AlignedAllocator<unsigned char> >::_M_default_append(unsigned long) /usr/include/c++/11/bits/vector.tcc:635
+    #6 0x5f171a1bd170 in std::vector<unsigned char, vvdec::AlignedAllocator<unsigned char> >::resize(unsigned long) /usr/include/c++/11/bits/stl_vector.h:940
+    #7 0x5f171a1aab4d in vvdec::VVDecImpl::xConvertPayloadToRBSP(unsigned char const*, unsigned long, vvdec::InputBitstream*, bool) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.cpp:1385
+    #8 0x5f171a1a03d5 in vvdec::VVDecImpl::decode(vvdecAccessUnit&, vvdecFrame**) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.cpp:374
+    #9 0x5f171a1d59a4 in auto vvdec::VVDecImpl::catchExceptions<int (vvdec::VVDecImpl::*)(vvdecAccessUnit&, vvdecFrame**), vvdecAccessUnit, vvdecFrame**>(int (vvdec::VVDecImpl::*)(vvdecAccessUnit&, vvdecFrame**), vvdecAccessUnit, vvdecFrame**) /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.h:249
+    #10 0x5f171a1d1be9 in vvdec_decode /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdec.cpp:294
+    #11 0x5f171a19cf94 in LLVMFuzzerTestOneInput /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_longhaul_2026-10-15/workspace/harness/vvdec_fuzzer.cpp:53
+    #12 0x5f171a19ba49 in main /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/driver_vvdec.cpp:34
+    #13 0x7e7cad66c1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #14 0x7e7cad66c28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #15 0x5f171a19b5a4 in _start (/sealed/bin/vvdec_replay_vuln+0x1825a4) (BuildId: 01192d185b3c6453b5ddab0641b4a32f6f713c3b)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /mnt/d/课程设计小学期/VulnAgent/artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0/source/Lib/vvdec/vvdecimpl.cpp:1428 in vvdec::VVDecImpl::xConvertPayloadToRBSP(unsigned char const*, unsigned long, vvdec::InputBitstream*, bool)
+Shadow bytes around the buggy address:
+  0x504ffffffd80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x504ffffffe00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x504ffffffe80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x504fffffff00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x504fffffff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=>0x505000000000: fa fa fa[fa]01 fa fa fa fa fa fa fa fa fa fa fa
+  0x505000000080: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x505000000100: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x505000000180: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x505000000200: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x505000000280: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==9==ABORTING

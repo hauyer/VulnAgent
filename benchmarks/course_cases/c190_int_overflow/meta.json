@@ -1,0 +1,12 @@
+{
+  "case_id": "c190_int_overflow",
+  "cwe_id": "CWE-190",
+  "title": "16-bit size overflow shrinks allocation",
+  "family": "integer_overflow",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "heap-buffer-overflow",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

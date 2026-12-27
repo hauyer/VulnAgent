@@ -1,0 +1,14 @@
+--- a/src/unpack_utils.c
++++ b/src/unpack_utils.c
+@@ -519,8 +519,9 @@
+         }
+ 
+         if (cxt->free_wps) {                        // if instructed, free the WavpackStream context
+-            free_single_stream (cxt->wps);
+-            free (cxt->wps);
++            wp_mutex_obtain (*cxt->mutex);
++            cxt->wps = NULL;
++            wp_mutex_release (*cxt->mutex);
+         }
+     }
+ 

@@ -1,0 +1,69 @@
+[
+  {
+    "id": "65393",
+    "status": "confirmed",
+    "run_id": "verify-sealed-280e373d2aa9",
+    "state": "reached",
+    "reason": "expected_signature_observed",
+    "fix_validated": true,
+    "writeback": {
+      "applied": true,
+      "code": "applied",
+      "detail": "review_status confirmed from run verify-sealed-280e373d2aa9",
+      "case_id": "import_arvo_repro_65393",
+      "verification_run_id": "verify-sealed-280e373d2aa9",
+      "eligibility_status": "pending_course_rubric",
+      "eligibility_reasons": [
+        "rubric_ambiguous=True"
+      ],
+      "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+      "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\writeback_audit_arvo.jsonl",
+      "audited": true
+    }
+  },
+  {
+    "id": "1972",
+    "status": "confirmed",
+    "run_id": "verify-sealed-d28d0c656bc1",
+    "state": "reached",
+    "reason": "expected_signature_observed",
+    "fix_validated": true,
+    "writeback": {
+      "applied": true,
+      "code": "applied",
+      "detail": "review_status confirmed from run verify-sealed-d28d0c656bc1",
+      "case_id": "import_arvo_repro_1972",
+      "verification_run_id": "verify-sealed-d28d0c656bc1",
+      "eligibility_status": "pending_course_rubric",
+      "eligibility_reasons": [
+        "rubric_ambiguous=True"
+      ],
+      "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+      "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\writeback_audit_arvo.jsonl",
+      "audited": true
+    }
+  },
+  {
+    "id": "395207094",
+    "status": "uncertain",
+    "run_id": "verify-sealed-643072135ea3",
+    "state": "not_reached_proven",
+    "reason": "clean_exit_no_fault",
+    "fix_validated": null,
+    "writeback": {
+      "applied": false,
+      "code": "not_confirmed",
+      "detail": "writeback requires CONFIRMED + independent replay + reproduced fault + supported root cause + validated fix + evidence ids; status=uncertain, record={'fault_reproduced': False, 'root_cause_supported': None, 'fix_validated': None}",
+      "case_id": "import_arvo_repro_395207094",
+      "verification_run_id": "verify-sealed-643072135ea3",
+      "eligibility_status": "pending_course_rubric",
+      "eligibility_reasons": [
+        "rubric_ambiguous=True",
+        "no independent verification run / root-cause evidence"
+      ],
+      "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+      "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\writeback_audit_arvo.jsonl",
+      "audited": false
+    }
+  }
+]

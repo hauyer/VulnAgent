@@ -1,0 +1,97 @@
+# VulnAgent K8s Deployment Manifest
+# ===================================
+# Kubernetes Deployment for VulnAgent API + Fuzz Workers
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vulnagent-api
+  labels:
+    app: vulnagent
+    component: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vulnagent
+      component: api
+  template:
+    metadata:
+      labels:
+        app: vulnagent
+        component: api
+    spec:
+      containers:
+      - name: api
+        image: vulnagent:latest
+        ports:
+        - containerPort: 8000
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "512Mi"
+          limits:
+            cpu: "2"
+            memory: "2Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vulnagent-api
+spec:
+  selector:
+    app: vulnagent
+    component: api
+  ports:
+  - port: 80
+    targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vulnagent-fuzz-worker
+  labels:
+    app: vulnagent
+    component: fuzz-worker
+spec:
+  replicas: 10
+  selector:
+    matchLabels:
+      app: vulnagent
+      component: fuzz-worker
+  template:
+    metadata:
+      labels:
+        app: vulnagent
+        component: fuzz-worker
+    spec:
+      containers:
+      - name: worker
+        image: vulnagent:latest
+        command: ["python", "-m", "vulnagent.runtime.worker"]
+        resources:
+          requests:
+            cpu: "1"
+            memory: "1Gi"
+          limits:
+            cpu: "4"
+            memory: "4Gi"
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: vulnagent-fuzz-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: vulnagent-fuzz-worker
+  minReplicas: 5
+  maxReplicas: 50
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70

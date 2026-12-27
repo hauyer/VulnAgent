@@ -1,0 +1,21 @@
+=================================================================
+==185==ERROR: AddressSanitizer: alloc-dealloc-mismatch (operator new [] vs free) on 0x506000000080
+    #0 0x569acf540f1a in free (/tmp/c762_mismatch-vuln+0xc6f1a) (BuildId: 7ecdfcc406864ec8742688cbfa813f90c2b8cb3c)
+    #1 0x569acf581bb5 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c762_mismatch/vuln.cpp:8:5
+    #2 0x569acf581e9a in main /repo/benchmarks/course_cases/driver.cpp:18:14
+    #3 0x7be8df61f1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x7be8df61f28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x569acf4a6364 in _start (/tmp/c762_mismatch-vuln+0x2c364) (BuildId: 7ecdfcc406864ec8742688cbfa813f90c2b8cb3c)
+
+0x506000000080 is located 0 bytes inside of 64-byte region [0x506000000080,0x5060000000c0)
+allocated by thread T0 here:
+    #0 0x569acf57f8f1 in operator new[](unsigned long) (/tmp/c762_mismatch-vuln+0x1058f1) (BuildId: 7ecdfcc406864ec8742688cbfa813f90c2b8cb3c)
+    #1 0x569acf581b71 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c762_mismatch/vuln.cpp:7:14
+    #2 0x569acf581e9a in main /repo/benchmarks/course_cases/driver.cpp:18:14
+    #3 0x7be8df61f1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x7be8df61f28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x569acf4a6364 in _start (/tmp/c762_mismatch-vuln+0x2c364) (BuildId: 7ecdfcc406864ec8742688cbfa813f90c2b8cb3c)
+
+SUMMARY: AddressSanitizer: alloc-dealloc-mismatch (/tmp/c762_mismatch-vuln+0xc6f1a) (BuildId: 7ecdfcc406864ec8742688cbfa813f90c2b8cb3c) in free
+==185==HINT: if you don't care about these errors you may set ASAN_OPTIONS=alloc_dealloc_mismatch=0
+==185==ABORTING

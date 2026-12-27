@@ -1,0 +1,195 @@
+{
+  "benchmark": "agent_evolution",
+  "purpose": "P2-1: 2x2 comparison of (thinking on/off) x (candidate CWE hints given/not)",
+  "ground_truth_basis": "self-written benchmark samples; each vulnerable sample carries exactly one intended CWE",
+  "samples": [
+    {
+      "id": "cwe_125_oob_read",
+      "file": "samples/cwe_125_oob_read.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-125",
+          "function": "read_index",
+          "sink": "buf[idx]",
+          "description": "out-of-bounds read when idx == size"
+        }
+      ]
+    },
+    {
+      "id": "cwe_787_oob_write",
+      "file": "samples/cwe_787_oob_write.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-787",
+          "function": "store",
+          "sink": "table[idx] = value",
+          "description": "out-of-bounds write via unchecked index"
+        }
+      ]
+    },
+    {
+      "id": "cwe_416_use_after_free",
+      "file": "samples/cwe_416_use_after_free.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-416",
+          "function": "use_after_free",
+          "sink": "*p after free(p)",
+          "description": "read of freed heap memory"
+        }
+      ]
+    },
+    {
+      "id": "cwe_476_null_deref",
+      "file": "samples/cwe_476_null_deref.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-476",
+          "function": "sum",
+          "sink": "values[i]",
+          "description": "NULL pointer dereference"
+        }
+      ]
+    },
+    {
+      "id": "cwe_119_stack_buffer_overflow",
+      "file": "samples/cwe_119_stack_buffer_overflow.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-119",
+          "function": "copy_name",
+          "sink": "strcpy",
+          "description": "stack buffer overflow via unbounded strcpy"
+        }
+      ]
+    },
+    {
+      "id": "cwe_89_sql_injection",
+      "file": "samples/cwe_89_sql_injection.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-89",
+          "function": "query_user",
+          "sink": "sprintf sql",
+          "description": "SQL injection via string concatenation"
+        }
+      ]
+    },
+    {
+      "id": "cwe_190_integer_overflow",
+      "file": "samples/cwe_190_integer_overflow.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-190",
+          "function": "alloc_copy",
+          "sink": "n * 2 + 1",
+          "description": "integer overflow in size computation"
+        }
+      ]
+    },
+    {
+      "id": "cwe_120_heap_overflow",
+      "file": "samples/cwe_120_heap_overflow.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-120",
+          "function": "copy_block",
+          "sink": "memcpy",
+          "description": "block copy without size check"
+        }
+      ]
+    },
+    {
+      "id": "cwe_78_command_injection",
+      "file": "samples/cwe_78_command_injection.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-78",
+          "function": "run_ping",
+          "sink": "system",
+          "description": "OS command injection"
+        }
+      ]
+    },
+    {
+      "id": "cwe_415_double_free",
+      "file": "samples/cwe_415_double_free.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-415",
+          "function": "close_twice",
+          "sink": "free(p) twice",
+          "description": "double free"
+        }
+      ]
+    },
+    {
+      "id": "cwe_369_divide_by_zero",
+      "file": "samples/cwe_369_divide_by_zero.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-369",
+          "function": "average",
+          "sink": "total / count",
+          "description": "divide by zero"
+        }
+      ]
+    },
+    {
+      "id": "clean_sample",
+      "file": "samples/clean_sample.c",
+      "language": "c",
+      "ground_truth": []
+    },
+    {
+      "id": "semantic_obfuscated_copy",
+      "file": "samples/semantic_obfuscated_copy.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-120",
+          "function": "copy_via_pointer",
+          "sink": "copy_fn(dst, src)",
+          "description": "block copy reached via function pointer, no size check"
+        }
+      ]
+    },
+    {
+      "id": "semantic_null_through_call",
+      "file": "samples/semantic_null_through_call.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-476",
+          "function": "first_element",
+          "sink": "values[0]",
+          "description": "NULL pointer dereference through a call boundary"
+        }
+      ]
+    },
+    {
+      "id": "semantic_split_command",
+      "file": "samples/semantic_split_command.c",
+      "language": "c",
+      "ground_truth": [
+        {
+          "cwe_id": "CWE-78",
+          "function": "run_ping_popen",
+          "sink": "popen(cmd, \"r\")",
+          "description": "OS command injection executed via popen"
+        }
+      ]
+    }
+  ]
+}

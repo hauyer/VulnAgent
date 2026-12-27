@@ -1,0 +1,16 @@
+﻿diff --git a/artifacts/cnvd_package_2026-11-06/rerun_44034/case/src/ghostpdl/pdf/pdf_font.c b/artifacts/case_factory_2026-11-06/fix_44034/ghostpdl_patched/pdf/pdf_font.c
+index 74b018b..070c8e4 100644
+--- a/artifacts/cnvd_package_2026-11-06/rerun_44034/case/src/ghostpdl/pdf/pdf_font.c
++++ b/artifacts/case_factory_2026-11-06/fix_44034/ghostpdl_patched/pdf/pdf_font.c
+@@ -328,6 +328,11 @@ pdfi_open_CIDFont_substitute_file(pdf_context * ctx, pdf_dict *font_dict, pdf_di
+         if (cidname == NULL || cidname->type != PDF_NAME)
+             goto exit;
+ 
++        /* CASE-FACTORY local boundary guard (vendor_fix=false): keep the
++           CIDFont name write inside fontfname[gp_file_name_sizeof]. */
++        if (cidname->length >= (size_t)(gp_file_name_sizeof - fsprefixlen))
++            goto exit;
++
+         memcpy(fontfname, fsprefix, fsprefixlen);
+         memcpy(fontfname + fsprefixlen, cidname->data, cidname->length);
+         fontfname[fsprefixlen + cidname->length] = '\0';

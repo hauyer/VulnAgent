@@ -1,0 +1,11 @@
+--- a/libexif/exif-data.c
++++ b/libexif/exif-data.c
+@@ -925,7 +925,7 @@
+ 			  "We have to deal with %i byte(s) of EXIF data.",
+ 			  len);
+ 		d += 2;
+-		ds = len - 2;	/* we do not want the full rest size, but only the size of the tag */
++		ds = (len > ds) ? ds : len - 2;	/* we do not want the full rest size, but only the size of the tag */
+ 	}
+ 
+ 	/*

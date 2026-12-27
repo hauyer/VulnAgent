@@ -1,0 +1,11 @@
+{
+  "run_id": "2026-10-22-real-e2e-current",
+  "stage": "prepare",
+  "status": "success",
+  "repo_url": "https://github.com/nltk/nltk",
+  "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+  "project": "nltk",
+  "source_tree": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym\\src\\nltk",
+  "isolation_clean": true,
+  "visible_files": 1
+}

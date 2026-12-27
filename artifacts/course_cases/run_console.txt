@@ -1,0 +1,46 @@
+﻿docker: docker run --rm --network none --entrypoint bash -v D:\课程设计小学期\VulnAgent:/repo -w /repo research-base:m1 /repo/artifacts/course_cases/container_run.sh
+=== c119_strcpy compile ===
+=== c121_stack_frame compile ===
+=== c122_heap_copy compile ===
+=== c124_underwrite compile ===
+=== c125_oob_read compile ===
+=== c131_size_calc compile ===
+=== c190_int_overflow compile ===
+=== c369_div_zero compile ===
+=== c404_leak compile ===
+=== c415_double_free compile ===
+=== c416_uaf_write compile ===
+=== c476_null_deref compile ===
+=== c617_assert compile ===
+=== c762_mismatch compile ===
+=== c787_oob_write compile ===
+=== c805_memcpy_len compile ===
+
+stderr: _run.sh: line 86:    94 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 98:   107 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 110:   120 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 122:   134 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 134:   147 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 146:   160 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 158:   173 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 170:   185 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 182:   198 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+/repo/artifacts/course_cases/container_run.sh: line 194:   211 Aborted                 (core dumped) /tmp/$CID-vuln $SRC/trigger.bin > $OUT/vuln.log 2>&1
+
+verified 16/16
+  OK c119_strcpy        CWE-119   vrc=134 frc=0   
+  OK c121_stack_frame   CWE-121   vrc=134 frc=254 
+  OK c122_heap_copy     CWE-122   vrc=134 frc=0   
+  OK c124_underwrite    CWE-124   vrc=134 frc=0   
+  OK c125_oob_read      CWE-125   vrc=134 frc=0   
+  OK c131_size_calc     CWE-131   vrc=134 frc=0   
+  OK c190_int_overflow  CWE-190   vrc=134 frc=0   
+  OK c369_div_zero      CWE-369   vrc=134 frc=0   
+  OK c404_leak          CWE-404   vrc=134 frc=0   
+  OK c415_double_free   CWE-415   vrc=134 frc=0   
+  OK c416_uaf_write     CWE-416   vrc=134 frc=0   
+  OK c476_null_deref    CWE-476   vrc=134 frc=0   
+  OK c617_assert        CWE-617   vrc=134 frc=255 
+  OK c762_mismatch      CWE-762   vrc=134 frc=0   
+  OK c787_oob_write     CWE-787   vrc=134 frc=0   
+  OK c805_memcpy_len    CWE-805   vrc=134 frc=0   

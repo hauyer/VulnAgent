@@ -1,0 +1,32 @@
+{
+ "a_copy1.7z": {
+  "bytes": 100,
+  "entries": 1,
+  "open": 0,
+  "sha256": "bce0aff19cf5aa6a7469a30d61d04e4376e4bbf6381052ee9e7f33925c954d52"
+ },
+ "b_copy_x86.7z": {
+  "bytes": 100000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "7e24abe6c5a1bb8b003af6504b16b3a3db5c3ecc26e74c2d995e6e7395413c0a"
+ },
+ "c_copy_nofiles.7z": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "data.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "real_copy.7z": {
+  "bytes": 100,
+  "entries": 1,
+  "open": 0,
+  "sha256": "bce0aff19cf5aa6a7469a30d61d04e4376e4bbf6381052ee9e7f33925c954d52"
+ }
+}

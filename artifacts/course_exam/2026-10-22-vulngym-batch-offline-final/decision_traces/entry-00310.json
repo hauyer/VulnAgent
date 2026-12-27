@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00310",
+    "report_id": "GHSA-5H2M-4Q8J-PQPJ",
+    "project": "fastmcp",
+    "vuln_title": "fastmcp OAuthProxy Incorrect Authorization — JWT audience 静态绑定导致 Token 跨服务器复用（CVE-2025-69196） - oauth_proxy.py",
+    "category": "业务逻辑/BL-ORIGIN-INTEGRITY(来源/签名/完整性校验缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "54766f7db0849d08d186b10ce0b12828498947cc159455bfde4c982f3e5f1f88",
+      "bytes": 8292616
+    },
+    "static_scan": {
+      "n_files": 117,
+      "top": [
+        {
+          "file": "src/fastmcp/server/auth/oauth_proxy.py",
+          "score": 686,
+          "n_sink": 38,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/auth/providers/jwt.py",
+          "score": 282,
+          "n_sink": 58,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/server.py",
+          "score": 198,
+          "n_sink": 4,
+          "hint_tier": false
+        },
+        {
+          "file": "src/fastmcp/server/auth/auth.py",
+          "score": 176,
+          "n_sink": 33,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/auth/jwt_issuer.py",
+          "score": 159,
+          "n_sink": 29,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/auth/oidc_proxy.py",
+          "score": 143,
+          "n_sink": 17,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/auth/providers/in_memory.py",
+          "score": 139,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "src/fastmcp/client/client.py",
+          "score": 136,
+          "n_sink": 1,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

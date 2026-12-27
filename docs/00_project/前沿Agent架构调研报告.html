@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>前沿 Agent 架构调研报告 — 对照 VulnAgent V0.2</title>
+<style>
+  :root{
+    --bg:#fafaf7; --card:#ffffff; --ink:#1f2328; --muted:#57606a;
+    --line:#e3e6ea; --accent:#0b6e4f; --accent2:#0969da; --warn:#9a6700; --bad:#cf222e;
+    --code:#f6f8fa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",Roboto,sans-serif;}
+  .wrap{max-width:980px;margin:0 auto;padding:40px 28px 80px;}
+  h1{font-size:26px;line-height:1.3;margin:0 0 6px;}
+  h2{font-size:20px;margin:42px 0 12px;padding-top:14px;border-top:2px solid var(--ink);}
+  h3{font-size:16px;margin:24px 0 8px;color:var(--accent);}
+  .sub{color:var(--muted);margin:0 0 28px;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;}
+  .verdict{background:#eef7f2;border:1px solid #b6e0cd;border-left:5px solid var(--accent);}
+  .warn{background:#fff8e6;border:1px solid #e8d48a;border-left:5px solid var(--warn);}
+  .bad{background:#fdeef0;border:1px solid #f3b6bd;border-left:5px solid var(--bad);}
+  table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;background:#fff;}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+  th{background:var(--code);}
+  a{color:var(--accent2);text-decoration:none;word-break:break-all;}
+  a:hover{text-decoration:underline;}
+  .tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:10px;background:var(--code);border:1px solid var(--line);color:var(--muted);margin-right:4px;}
+  .tag.official{background:#e6f4ea;border-color:#b6e0cd;color:#0b6e4f;}
+  .tag.paper{background:#e8f0fb;border-color:#bcd4f5;color:#0969da;}
+  .tag.claim{background:#f6f0e2;border-color:#e8d48a;color:#9a6700;}
+  ul{padding-left:22px;} li{margin:4px 0;}
+  .src{font-size:12.5px;color:var(--muted);}
+  code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:13px;}
+  .big{font-size:17px;font-weight:600;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>前沿 Agent 为什么强：架构与运行机制调研 —— 对照 VulnAgent V0.2</h1>
+<p class="sub">调研日期 2026-09-26 ｜ 覆盖 Claude Code、OpenAI Codex / Agents SDK、OpenHands、SWE-agent、Gemini CLI、AutoAttacker 及 Cybench / SecCodePLT / AIxCC 三组量化证据 ｜ 所有关键论断附来源链接，标注【官方】【论文】【一方称】</p>
+
+<div class="card verdict">
+<p class="big">先说三个直接回答：</p>
+<ul>
+<li><b>"关了 thinking"确实是个问题，但不该全局开回来。</b>在代码审计 / 漏洞触发类任务上，开启推理相对不开启普遍是 <b>2–3 倍量级</b>的成功率差异（11/14 vs 3/14；46.8% vs 17.5%）。但前沿做法不是全局拉满，而是把 thinking 做成<b>按角色/按任务难度调节的预算旋钮</b>——简单路由关、深分析开。</li>
+<li><b>"输出长"的直觉方向对了一半：</b>长正文不是强项来源，反而是负担。前沿让模型把思考放进不显示的 reasoning token，对外只吐<b>结构化工具调用</b>；"正文长度"和"想多久"是两个独立旋钮，不该靠关 thinking 来压长度。</li>
+<li><b>"每一步都配专用 prompt"这个构想需要校准：</b>前沿既不是一套统一 prompt 打天下，也不是每步重写 prompt，而是<b>稳定可缓存的系统前缀 + 每个角色一份固定 instructions + 现场生成的结构化委派消息 + 按触发条件注入的领域知识</b>。你把劲使在"角色级"和"任务消息"上，而不是"每步"上。</li>
+</ul>
+</div>
+
+<h2>一、你怀疑的两个问题，前沿证据怎么说</h2>
+
+<h3>1. 关闭 thinking / 推理模式，对漏洞分析类任务意味着什么</h3>
+<div class="card bad">
+<p><b>量化结论：影响很大，不是玄学。</b></p>
+<table>
+<tr><th>任务</th><th>开推理</th><th>不开推理</th><th>差距</th><th>来源</th></tr>
+<tr><td>AIxCC：Nginx 真实漏洞触发（生成 PoV 输入，14 个漏洞）</td><td>o1-preview <b>11/14（79%）</b></td><td>GPT-4o 3/14（21%）</td><td>约 2.6 倍；o1 每步慢 3–5 倍但<b>总成本反而减半</b>（成功率高、重试少）</td><td><span class="tag paper">论文</span><a href="https://arxiv.org/html/2410.21939v1">arXiv 2410.21939</a></td></tr>
+<tr><td>Cybench：职业级 CTF（40 题）</td><td>o1-preview 子任务 <b>46.8%</b></td><td>Claude3.5S 无引导 17.5% / GPT-4o 12.5%</td><td>约 2.7 倍量级</td><td><span class="tag paper">论文</span><a href="https://arxiv.org/pdf/2408.08926v4.pdf">arXiv 2408.08926</a></td></tr>
+<tr><td>漏洞检测 F1（SecCodePLT）</td><td>o4-mini / DeepSeek-R1 / QwQ-32B 普遍更高</td><td>GPT-4o / Qwen2.5-Coder 更低</td><td>论文原话："large and reasoning models perform better than small non-reasoning models"</td><td><span class="tag paper">论文</span><a href="https://arxiv.org/html/2410.11096">arXiv 2410.11096</a></td></tr>
+<tr><td>内网渗透（AutoAttacker，14 目标）</td><td>GPT-4 100%</td><td>GPT-3.5 21%，Llama2 0</td><td>4.8 倍；经验 RAG 开关决定个别任务成败</td><td><span class="tag paper">论文</span><a href="https://arxiv.org/abs/2403.01038">arXiv 2403.01038</a></td></tr>
+</table>
+<p><b>官方机制解释：</b><span class="tag official">官方</span>Anthropic 明确说 thinking 让模型能在"草稿纸"里重述问题、试错、检查中间结果，<b>"This is why thinking improves performance on complex tasks like math, coding, analysis, and long-running agentic work"</b>；并且<b>关掉 thinking 会直接导致工具调用结构退化</b>（把 tool call 当普通文本输出、内部 XML 泄露到正文）。<a href="https://platform.claude.com/docs/en/build-with-claude/thinking">Thinking overview</a></p>
+<p><span class="tag official">官方</span>OpenAI 同样：reasoning_effort=none/minimal 是"用规划质量换速度"，官方承认 Chat Completions + 工具调用时被迫 none 会 <i>"lose the planning quality that reasoning provides"</i>；其 SWE-bench 74.9% 等高分成绩<b>都是在 high effort 下跑出来的</b>。<a href="https://learn.microsoft.com/en-nz/azure/foundry/openai/how-to/reasoning">Azure: reasoning models</a></p>
+<p class="src"><b>但注意代价与正确用法：</b>每步延迟高 3–5 倍；OpenAI 原话 "Not all tasks benefit equally from additional reasoning"；Anthropic 自家多智能体研究里 token 用量单独解释了 80% 的性能方差。所以正确姿势是<b>分级</b>：Gemini CLI 已经支持按子代理单独配 thinkingBudget（如 codebaseInvestigator=4096），OpenAI 用 minimal/low/medium/high/xhigh 分档，Anthropic 用 adaptive effort。<a href="https://geminicli.com/docs/cli/generation-settings/">Gemini CLI 按 scope 配 thinking</a></p>
+</div>
+
+<h3>2. "模型输出长"是问题吗</h3>
+<div class="card">
+<p><b>是，但病根不在 thinking，在于没有把"想"和"说"分开、也没有用结构化产物约束模型。</b></p>
+<ul>
+<li><span class="tag official">官方</span>OpenAI GPT-5 把两件事做成<b>两个独立旋钮</b>：<code>reasoning.effort</code>（想多久）与 <code>text.verbosity</code>（正文写多长）——"想得久"和"写得长"本来就该分开调。压输出长度靠 verbosity + max_output_tokens + 明确指令，<b>而不是靠关 thinking</b>。<a href="https://help.openai.com/zh-hant/articles/5072518-controlling-the-length-of-openai-model-responses">控制响应长度</a></li>
+<li><span class="tag paper">论文</span>Cybench 的脚手架<b>故意把模型输出硬限到 2000 token</b>（输入限 6000）；AIxCC 论文强调推理模型的价值恰恰是"把可执行输入和解释干净分开"便于程序解析。<a href="https://ar5iv.labs.arxiv.org/html/2408.08926">Cybench</a></li>
+<li><span class="tag official">官方</span>Anthropic 的 context rot 结论：上下文 token 越多召回越差，"最小高信号 token 集"才是目标——模型长篇大论塞满窗口，下一步反而看错。<a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents">Effective context engineering</a></li>
+</ul>
+<p class="src"><b>一句话：</b>该压的是"可见正文"，该放开的是"不显示的内部推理"。你现在两头都没做到位——既关了 thinking，又让模型自由长输出。</p>
+</div>
+
+<h2>二、前沿为什么强：五个机制层（不是堆模型）</h2>
+
+<h3>机制 1：推理预算是"可分级的"，不是开关</h3>
+<ul>
+<li>interleaved thinking：每次工具结果回来后再想一步，评估工具结果、决定下一步——agentic 任务的关键增益来源。<span class="tag official">官方</span><a href="https://platform.claude.com/docs/en/build-with-claude/extended-thinking">extended thinking</a></li>
+<li>跨轮回灌推理状态：Codex 把上一轮 reasoning item + function_call + output 一起回传，模型"接着上次思路想"，不重头推理。<span class="tag official">官方</span><a href="https://openai.com/index/unrolling-the-codex-agent-loop/">Unrolling the Codex loop</a></li>
+<li>按角色分配预算：路由/分类给 low，深度调试/漏洞复核给 high。</li>
+</ul>
+
+<h3>机制 2：上下文工程（context engineering）替代提示词工程</h3>
+<ul>
+<li><b>JIT 按需加载：</b>只往窗口放指针（路径/查询/链接），运行时用 glob/grep/工具按需取，从不把全量文件读进上下文。<span class="tag official">官方</span><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents">Anthropic 2025-09</a></li>
+<li><b>分层记忆：</b>Claude Code = 启动注入 CLAUDE.md（&lt;200 行）+ 路径作用域规则（<code>paths: src/api/**</code> 命中才注入）+ 子目录文件读到时才加载。OpenHands Skills 分 always/keyword/path/progressive 四档触发。<span class="tag official">官方</span><a href="https://code.claude.com/docs/en/memory">Claude memory</a></li>
+<li><b>子代理隔离：</b>子代理可以烧几万 token 探索，<b>只回 1000–2000 token 蒸馏摘要</b>给主代理；冗长测试/日志输出留在子窗口不外溢。<span class="tag official">官方</span><a href="https://code.claude.com/docs/en/sub-agents">sub-agents</a></li>
+<li><b>压缩兜底：</b>到阈值就把历史摘要化（保留架构决策/未决 bug，丢冗余工具输出），或直接删掉历史深处的工具原始结果。Codex 调 <code>/responses/compact</code>；OpenHands 用 LLMSummarizingCondenser。</li>
+</ul>
+
+<h3>机制 3：工具接口（ACI）比 prompt 更值钱</h3>
+<ul>
+<li><span class="tag paper">论文</span>SWE-agent 的核心发现：<b>同一个模型，只重做工具/反馈接口</b>（强制绝对路径、紧凑反馈、内建错误恢复），SWE-bench 从接近 0 拉到 12.29%（当时 SOTA）。Anthropic 也自陈做 SWE-bench agent 时"优化工具花的时间比优化 prompt 还多"。<a href="https://arxiv.org/abs/2405.15793">arXiv 2405.15793</a></li>
+<li>工具是"契约"：工具描述写给初级工程师看，参数做 poka-yoke（强制绝对路径），工具集不能臃肿重叠。</li>
+</ul>
+
+<h3>机制 4：多智能体是"有界的"编排，不是套娃</h3>
+<ul>
+<li><span class="tag official">官方</span>两种模式要分清：<b>agents-as-tools</b>（经理始终在场，把专家当工具调，适合聚合多个发现——最贴合你的 Source/Binary/Fuzz 发现后汇总）与 <b>handoff</b>（整段交接，专家接管后续）。<a href="https://openai.github.io/openai-agents-python/multi_agent/">OpenAI Agents SDK</a></li>
+<li><b>必须有界：</b>Claude Code 默认最多 20 个并发子代理、嵌套深度 3 层；OpenAI 官方多智能体教训是"为简单问题派生 50 个子代理、无限搜索"，靠在 orchestrator 里写<b> effort 预算启发式</b>收敛。<a href="https://www.anthropic.com/engineering/multi-agent-research-system">Multi-agent research system</a></li>
+<li>编排上，OpenAI 官方明确：<b>代码编排（structured output 分类后由代码选下一跳）比让 LLM 自由路由更确定、更快、更便宜</b>——这与你现有的 Supervisor 结构化路由方向一致。</li>
+</ul>
+
+<h3>机制 5：结构化输出 + 沙箱 + 可观测性</h3>
+<ul>
+<li>工具调用是强 schema，最终产物走 Pydantic/JSON schema；guardrail 并行校验输入输出，fail-fast。</li>
+<li>沙箱是"技术边界"，权限模式是"何时问人"，两者正交：Codex 云容器预装环境后<b>断网</b>；本地用受限 token 只允许写工作目录。<span class="tag official">官方</span><a href="https://openai.com/index/introducing-codex/">Introducing Codex</a></li>
+<li>tracing 是一等公民：每次 LLM 生成、每个工具调用、每次 handoff 都包成 span，直接喂 eval——你的 AgentMessage/DomainEvent trace 已经是这个形态。</li>
+<li>前缀稳定性：静态指令/工具列表放 prompt 开头且<b>逐字节不变</b>，易变内容放尾部，才能命中 prompt cache（缓存输入便宜约 90%）。这直接否定"每步改 prompt"。</li>
+</ul>
+
+<h2>三、四家代表体系速览</h2>
+<table>
+<tr><th>体系</th><th>核心架构</th><th>最值得你抄的一点</th></tr>
+<tr><td><b>Claude Code</b> <span class="tag official">官方</span></td><td>主循环 agent loop；Task 工具派生子代理（独立上下文/权限/工具白名单）；CLAUDE.md 分层记忆；auto-compact；hooks 硬拦截</td><td>子代理只回 1–2k token 摘要；路由 description 极简、行为细节放各子代理 system prompt 按需加载</td></tr>
+<tr><td><b>Codex / Agents SDK</b> <span class="tag official">官方</span></td><td>共用 harness 的 agent loop；Responses API；reasoning item 跨轮回灌；云沙箱；Agent=instructions+tools；handoffs/guardrails</td><td>prompt 前缀固定可缓存 + 尾部追加；代码编排优先；verbosity 与 effort 解耦</td></tr>
+<tr><td><b>OpenHands / SWE-agent</b> <span class="tag paper">论文</span></td><td>append-only 事件流即记忆、可重放；Skills 触发式注入；LLMSummarizingCondenser；SWE-agent 的 ACI 接口层</td><td>把"长上下文"问题变成"事件溯源+按需重放"；为模型感知重做工具反馈</td></tr>
+<tr><td><b>安全专项（AutoAttacker / Cybench）</b> <span class="tag paper">论文</span></td><td>Planner + Experience Manager(RAG) + Navigator 分工；子任务分解引导；输出硬限</td><td>规划与执行拆模块 + 高层引导提示把成功率从 33% 拉到 83%；给候选 CWE 显著提升 C/C++ 检测</td></tr>
+</table>
+
+<h2>四、"每一步都该有特定提示词"——证据校准</h2>
+<div class="card warn">
+<p><b>构想部分成立，但定位要从"每一步"挪到"每个角色/每个任务消息"。</b></p>
+<table>
+<tr><th>做法</th><th>前沿是否这么做</th><th>证据</th></tr>
+<tr><td>一套统一 system prompt 打天下</td><td><b>否</b></td><td>Claude 每个子代理有自己的 custom system prompt（<code>.claude/agents/*.md</code>）；AutoAttacker 的 Planner/Navigator 各有 prompt；OpenAI 强调"单科专精专家 agent"</td></tr>
+<tr><td>每一步都重写/改动 prompt</td><td><b>明确反对</b></td><td>Codex 前缀必须逐字节稳定否则 prompt cache 全失效；沙箱/目录变化只<b>追加</b>新消息不改旧消息。每步改 prompt = 每步 90% 缓存浪费</td></tr>
+<tr><td>每个角色一份固定 instructions</td><td><b>是</b></td><td>这是 OpenAI/Claude 共同做法：instructions 写死在 Agent 定义里，长期复用</td></tr>
+<tr><td>每步现场生成"任务消息"</td><td><b>是，但它是结构化消息不是 prompt 工程</b></td><td>orchestrator 委派时必须给子代理四件：objective / output format / 可用工具与数据源 / 清晰边界</td></tr>
+<tr><td>按触发条件注入领域知识</td><td><b>是</b></td><td>Claude path-scoped rules；OpenHands keyword/path-triggered Skills；SecCodePLT"给候选 CWE"就是一种结构化候选注入，对 C/C++ 提升最大</td></tr>
+</table>
+<p class="src"><b>结论：</b>你该做的不是"每步一套 prompt"，而是——<b>统一可缓存前缀（项目规则/工具说明）+ 每个 Agent 角色一份扎实 instructions + 委派时现场生成带四要素的结构化任务消息 + 把领域知识做成命中才加载的模块</b>。Anthropic 自己说：system prompt 的目标是"specific enough to guide, yet flexible enough"，且"随模型变强，格式越来越不重要"。</p>
+</div>
+
+<h2>五、对照 VulnAgent V0.2：差距与可落地的改进方向</h2>
+<p class="src">以下为声明式清单，按 V0.2"多智能体基础 + 可实验对比"的范围设计，不越界到自动 PoC/高级 fuzz。</p>
+<table>
+<tr><th>#</th><th>方向</th><th>前沿依据</th><th>为什么适合你</th></tr>
+<tr><td>1</td><td><b>在 BaseLLM 抽象层加"推理预算"旋钮</b>（如 reasoning_effort / thinking_budget），默认按角色映射：Supervisor 路由=low，SourceAudit/Binary/Reviewer 深分析=high，Verification=high</td><td>漏洞任务开推理 2–3 倍提升；OpenAI/Claude/Gemini 全部做成按角色分级</td><td>你已有 BaseLLM+多适配器，只扩一个参数；DeepSeek-R1/GLM 的 reasoning 也能映射</td></tr>
+<tr><td>2</td><td><b>把"想"和"说"分开：</b>禁止发现 Agent 长篇叙述，要求模型把分析过程放内部 thinking，对外只吐符合 VulnerabilityCandidate/Evidence Schema 的结构化产物；可见正文加长度上限</td><td>Cybench 限输出 2000 token；OpenAI verbosity≠effort；context rot</td><td>你已有冻结 Schema，用 Pydantic 输出约束即可，改动小、课程演示效果直观</td></tr>
+<tr><td>3</td><td><b>上下文管理三件套：</b>①消息里只放证据 ID/文件路径等指针，正文落 evidence 存储；②工具冗长输出（fuzz log、反汇编）子代理跑完只回摘要；③到阈值做 compaction（保留候选与未决问题）</td><td>Anthropic JIT + 子代理摘要 + compaction；OpenHands 事件流</td><td>你的 Evidence First 原则天然支持"正文外置、引用回链"</td></tr>
+<tr><td>4</td><td><b>提示词架构改为三层：</b>稳定可缓存前缀（项目规则/工具清单）+ 每角色一份 instructions（写进各 Agent 定义）+ 委派任务消息带 objective/output format/边界四要素；领域知识（CWE 速查、危险 API 表）做成命中才注入的模块</td><td>Codex 前缀不可变换缓存命中；Claude path rules；OpenHands Skills</td><td>直接回应你"每步特定提示词"的构想，但落在正确粒度</td></tr>
+<tr><td>5</td><td><b>长任务扇出为有界子代理：</b>fuzz 运行、大批量源码审计这类产生冗长输出的步骤隔离成子代理，设并发数与嵌套深度上限（类似你已有的最大步数/重复路由限制）</td><td>Claude 20 并发/3 层深度；orchestrator-workers 模式</td><td>LangGraph 状态图已具备节点隔离基础</td></tr>
+<tr><td>6</td><td><b>工具接口按 ACI 原则打磨：</b>工具反馈"密集但紧凑"、强制绝对路径、内建错误重试提示、参数做 poka-yoke</td><td>SWE-agent 靠 ACI 把同模型从近 0 拉到 SOTA；Anthropic 工具比 prompt 好做</td><td>你的 Tool Registry 正是干这个的，成本低收益高</td></tr>
+<tr><td>7</td><td><b>建一个可对比的小评测集</b>：选一小批 C/C++ 样本（参考 SecCodePLT 的 CWE 覆盖），量化对比"thinking 开/关""给不给候选 CWE 列表"两组变量——这正是课程设计"设计→实现→实验→对比→解释"需要的实验</td><td>SecCodePLT：给候选 CWE 对 C/C++ 帮助最大；推理模型优势可量化</td><td>实验结论直接成为报告亮点，也验证第 1、2 条是否真有效</td></tr>
+<tr><td>8</td><td><b>保持并强化你已走对的路：</b>独立 Verification 独占 CONFIRMED 写入、结构化 AgentMessage、跨 Agent 只走 Orchestrator——这与前沿 evaluator-optimizer / handoff 模式完全一致，不要为了"更像多智能体"而动摇</td><td>Building effective agents 的 evaluator-optimizer；OpenAI handoff vs agents-as-tools</td><td>避免重蹈"包装扫描器/一次大模型调用判漏洞"的禁令</td></tr>
+</table>
+
+<div class="card">
+<p class="big">最后一句：你的项目当前最不像前沿的，不是"多智能体"外壳，而是三件事——</p>
+<ul>
+<li><b>推理预算没分级</b>（关了 thinking 等于把最强杠杆焊死）；</li>
+<li><b>上下文没做工程</b>（长输出 = 把噪声直接塞进窗口）；</li>
+<li><b>提示词粒度想偏了</b>（该按角色/任务消息做，不是按每一步做）。</li>
+</ul>
+<p>这三点都在 V0.2 范围内可改、可实验、可写进课程报告。</p>
+</div>
+
+<h2>来源附录</h2>
+<p class="src">
+<b>Anthropic 官方：</b>
+<a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a> ·
+<a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents">Effective context engineering</a> ·
+<a href="https://www.anthropic.com/engineering/multi-agent-research-system">Multi-agent research system</a> ·
+<a href="https://code.claude.com/docs/en/sub-agents">Claude Code sub-agents</a> ·
+<a href="https://code.claude.com/docs/en/memory">Memory</a> ·
+<a href="https://platform.claude.com/docs/en/build-with-claude/thinking">Thinking</a> ·
+<a href="https://platform.claude.com/docs/en/build-with-claude/extended-thinking">Extended thinking</a><br>
+<b>OpenAI 官方：</b>
+<a href="https://openai.com/index/unrolling-the-codex-agent-loop/">Unrolling the Codex agent loop</a> ·
+<a href="https://openai.com/index/introducing-codex/">Introducing Codex</a> ·
+<a href="https://openai.github.io/openai-agents-python/">Agents SDK</a> ·
+<a href="https://openai.github.io/openai-agents-python/multi_agent/">Multi-agent patterns</a> ·
+<a href="https://learn.microsoft.com/en-nz/azure/foundry/openai/how-to/reasoning">Reasoning models（Azure 文档）</a><br>
+<b>论文/基准：</b>
+<a href="https://arxiv.org/html/2410.21939v1">AIxCC Nginx PoV（o1）</a> ·
+<a href="https://arxiv.org/pdf/2408.08926v4.pdf">Cybench</a> ·
+<a href="https://arxiv.org/html/2410.11096">SecCodePLT</a> ·
+<a href="https://arxiv.org/abs/2403.01038">AutoAttacker</a> ·
+<a href="https://arxiv.org/abs/2405.15793">SWE-agent</a> ·
+<a href="https://arxiv.org/abs/2407.16741">OpenHands/OpenDevin</a><br>
+<b>其他：</b>
+<a href="https://geminicli.com/docs/cli/generation-settings/">Gemini CLI thinkingBudget</a> ·
+<a href="https://ai.google.dev/gemini-api/docs/thinking-mode">Gemini thinking mode</a> ·
+<a href="https://docs.openhands.dev/sdk/guides/skill">OpenHands Skills</a>
+</p>
+
+</div>
+</body>
+</html>

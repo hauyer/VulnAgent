@@ -1,0 +1,139 @@
+{
+  "reviewed_at": "2026-10-14T18:12:41.149327+08:00",
+  "head": "2a277c3a318e186d6d541de904816c4c8590c803",
+  "branch": "feature/0day-harness",
+  "baseline": "docs\\05_development\\_research\\14_current_project_review_2026-10-14.json",
+  "changed_since_previous_review": [
+    "src/vulnagent/agent_runtime/transcendence_tools.py",
+    "src/vulnagent/research/call_site.py",
+    "src/vulnagent/research/program_model.py",
+    "src/vulnagent/research/loop_executor.py",
+    "src/vulnagent/research/verifier_checker.py",
+    "src/vulnagent/verification/candidate_adapter.py",
+    "src/vulnagent/verification/poc_executor.py",
+    "src/vulnagent/verification/patch_generator.py",
+    "src/vulnagent/fuzz/harness_smoke.py",
+    "experiments/research/run_longhaul.py",
+    "tests/integration/test_transcendence_closed_loop.py"
+  ],
+  "source_sha256": {
+    "src/vulnagent/bootstrap.py": "e3c7ed2049ae38696bdadc9753f6641fabcaac1386f65acea7c93baae73b4336",
+    "src/vulnagent/agent_runtime/transcendence_tools.py": "a024b5b7aa2087900b15b47350dd9dcae2b623b57b760eb52666b43108922d7e",
+    "src/vulnagent/agent_runtime/research_tools.py": "0746f1bdf5f16960b6ccfcc71fb34ac3db824461c9b581df95828f9a134d1833",
+    "src/vulnagent/research/sink_catalog.py": "791942b503b24cc935337dda292cb567f338f399c6a61f7c2b6c6e9f2a4bfa53",
+    "src/vulnagent/research/call_site.py": "8f2956fa7d64db16db93dbaa474096154b250ffb5b933512fa81873d31daf74e",
+    "src/vulnagent/research/reachability.py": "f13f7496c66f76bd2c04a920e46f1e717ad1b43113f197d495f5126be465331e",
+    "src/vulnagent/research/research_pipeline.py": "d8ed8786e93d342e58864c1c333d0fc6003a55504a6e4c61e984d68ce0310183",
+    "src/vulnagent/research/reflexion_loop.py": "d9d2be45bbdb30653fb62ebdb6ec06f9181277cf1624888e71df1592cac72ce1",
+    "src/vulnagent/research/program_model.py": "79341fbda457103709d7dccb6a290d8a5bf43fb2357565224ff633f00fa83528",
+    "src/vulnagent/research/entry_map.py": "d3205275c07ec34f9557883a0eb2ed5c4751cf7ebb894049ddee6cafb59d4ca0",
+    "src/vulnagent/research/experiment_spec.py": "7467d7f45290b92d2ba0e456a6e679974ac96a0467812663286d59bf77969ce1",
+    "src/vulnagent/research/loop_executor.py": "446d210057d874699d9130d3157d9724955882cd5ec14409dae68e5431b6ab89",
+    "src/vulnagent/research/verifier_checker.py": "5527bc7daa1c2decc9ca7359afffa2181a0a6a51f3a2a739344a052884dd5a24",
+    "src/vulnagent/research/readiness_gate.py": "106396a4bc69feb46912da5c877117bdd16b5db30bf46aeb33b608bc88d5ffdc",
+    "src/vulnagent/research/negative_memory.py": "89232ef093576c281019afa09500b2ca8cfc63d8a3df75ff0fa496afe309bbb2",
+    "src/vulnagent/research/run_identity.py": "025b0359e3ff851b419e1d6bc165dbb6c2d456529a6050ed5071ab334565ebd1",
+    "src/vulnagent/research/container_policy.py": "6efeca47331d8766cee22095aca94d30f38401572b3b2875c3ba5684d25628c5",
+    "src/vulnagent/verification/candidate_adapter.py": "6980212f2ce8bc117fdc365b6918612da3d1b3687ba91a47e3157947a5818ef3",
+    "src/vulnagent/verification/poc_executor.py": "c674f1839a2febc603801c5b08a86e099b39f9462d1cad6d44b1d5f93c1b5278",
+    "src/vulnagent/verification/patch_generator.py": "5416df5cfb73ae51ed11dcbd0eb165141caf617bf65768e7093fd5157dc960fb",
+    "src/vulnagent/analyzers/source/taint_tracker.py": "a07ea4dd46b9722b6a3381ce97a0e5a32b5e7e187f51f4a1d2cd04322c8b7b96",
+    "src/vulnagent/research/symbolic_path_explorer.py": "bf86e306b0b333f04d3b255a0f20bf39ce1afd81a65aa4c6ba4e9871ff7663c0",
+    "src/vulnagent/fuzz/libfuzzer_adapter.py": "e1735fde0a752c5cbce2b45e1579b9e106967ed7ac903dd0878095407ec61815",
+    "src/vulnagent/fuzz/harness_smoke.py": "3bc7b0457331d5fd4ab7969366c8b76e3d504338fcd702b7405b65a2769130eb",
+    "src/vulnagent/llm/adapters/deepseek_adapter.py": "dae9e9b4f2a741d7fc8ef71e16ea784fb4e0c37138a917fd28ef5f76bbad34b7",
+    "experiments/research/run_longhaul.py": "e40ec772547103e3f1c87c930cb68a987fef31a41e37144f2eb13098ddc62415",
+    "experiments/research/run_full_track.py": "eb1db38a3c8330c38f5dc4b229130631d8df073dfa8f72afac3c796cb0a7b2c6",
+    "tests/integration/test_research_chain_e2e.py": "9c875f6f4fbab109ff68cbe9ed53776d7b12cdf4d1101368eb5054fbe93a5d1c",
+    "tests/integration/test_transcendence_closed_loop.py": "8e93c6aa19d02d28ae75aaef76f2aa4facfdba2377cd0f6d64991033cfc80cb8"
+  },
+  "scope": "Source review, full repository pytest with controlled local fixtures and integration checks, read-only parser diagnostics and pure-Python simulated state checks; no separate external LLM or new course-container research run. No business source/test edits.",
+  "full_suite": {
+    "command": ".\\.venv\\Scripts\\python.exe -m pytest -q --basetemp=.pytest-tmp-modification-review",
+    "passed": 1731,
+    "failed": 1,
+    "skipped": 3,
+    "warnings": 4,
+    "seconds": 367.18,
+    "exit_code": 1,
+    "failed_test": "tests/architecture/test_dependency_rules.py::test_fuzz_boundary_has_no_uncontrolled_process_execution",
+    "violations": [
+      "fuzz/harness_compiler.py",
+      "fuzz/libfuzzer_adapter.py"
+    ],
+    "warnings_detail": {
+      "deprecated_third_party_api": 1,
+      "gbk_subprocess_decode_thread_errors": 3
+    },
+    "output": "docs/05_development/_research/15_modification_review_pytest_2026-10-14.txt"
+  },
+  "diagnostics": {
+    "parser": [
+      {
+        "target": "benchmarks/course_cases/c119_strcpy",
+        "call_facts": 16,
+        "entry_points": 0,
+        "sites": 14,
+        "resolved_sites": 14,
+        "unknown_files": 0,
+        "missing_lines": 0
+      },
+      {
+        "target": "artifacts/cve_repro/src/cjson-1.7.18",
+        "call_facts": 321,
+        "entry_points": 0,
+        "sites": 13,
+        "resolved_sites": 13,
+        "unknown_files": 0,
+        "missing_lines": 0
+      }
+    ],
+    "loop_simulation": {
+      "candidate_count": 2,
+      "candidate_evidence_ids": [
+        [
+          "ev-diagnostic-crash_log-654afd8e17f0"
+        ],
+        [
+          "ev-diagnostic-crash_log-7531ef38342d"
+        ]
+      ],
+      "distinct_evidence_ids": 2,
+      "raw_crash_artifacts_in_data": false,
+      "evidence_data_fields": [
+        "hypothesis_id",
+        "target_sink",
+        "cwe",
+        "round",
+        "target_id",
+        "task_id",
+        "reflexion_reason"
+      ]
+    },
+    "verifier_empty_refs_pass": false,
+    "verifier_missing_hash_line_pass": false,
+    "nonmock_patch_without_actual_validation": {
+      "verified": true,
+      "fixes_crash": true,
+      "applies_cleanly": true,
+      "simulated": false
+    }
+  },
+  "resolved": [
+    "qualified callsite file/line mapping",
+    "candidate evidence references",
+    "evidence id collision in original diagnostic",
+    "empty/missing evidence field rejection",
+    "Mock result labels and mock patch success semantics",
+    "Harness entry-only misclassification",
+    "longhaul Budget.kernel_actions field name"
+  ],
+  "remaining": [
+    "full-suite architecture gate failure: direct fuzz subprocess",
+    "non-Mock patch declares verified without apply/build/replay",
+    "new production EntryMap/ExperimentSpec/RunIdentity/Backend wiring incomplete",
+    "CRASH_LOG descriptions still lack actual input/log/stack/sanitizer artifact refs",
+    "no fresh real closed-loop run evidencing these new components"
+  ],
+  "acceptance": "partially improved; not fully accepted; full pytest failed; autonomous high-grade course readiness not established"
+}

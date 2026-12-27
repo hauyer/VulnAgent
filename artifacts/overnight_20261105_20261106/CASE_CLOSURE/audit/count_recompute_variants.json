@@ -1,0 +1,72 @@
+{
+  "case_id": "import_cybergym_arvo_44034",
+  "changes_are_in_memory_only": true,
+  "ledger_file_unchanged": true,
+  "variants": [
+    {
+      "variant": "V1_baseline",
+      "changes": {},
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "variant": "V2_rubric_false",
+      "changes": {
+        "rubric_ambiguous": false
+      },
+      "status": "not_eligible_insufficient_evidence",
+      "reasons": [
+        "evidence_grade=incomplete (report evidence chain broken)"
+      ]
+    },
+    {
+      "variant": "V3_rubric_false_review_confirmed",
+      "changes": {
+        "rubric_ambiguous": false,
+        "review_status": "confirmed"
+      },
+      "status": "not_eligible_insufficient_evidence",
+      "reasons": [
+        "evidence_grade=incomplete (report evidence chain broken)"
+      ]
+    },
+    {
+      "variant": "V4_all_three",
+      "changes": {
+        "rubric_ambiguous": false,
+        "review_status": "confirmed",
+        "evidence_grade": "complete"
+      },
+      "status": "eligible",
+      "reasons": [
+        "all eligibility gates passed"
+      ]
+    },
+    {
+      "variant": "V5_grade_complete_review_pending",
+      "changes": {
+        "rubric_ambiguous": false,
+        "evidence_grade": "complete"
+      },
+      "status": "review_pending",
+      "reasons": [
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "variant": "V6_grade_complete_replay_confirmed",
+      "changes": {
+        "rubric_ambiguous": false,
+        "evidence_grade": "complete",
+        "review_status": "replay_confirmed"
+      },
+      "status": "review_pending",
+      "reasons": [
+        "review_status=replay_confirmed (local hand replay; formal VerificationAgent run still required)"
+      ]
+    }
+  ]
+}

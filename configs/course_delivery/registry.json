@@ -1,0 +1,1053 @@
+{
+  "schema_version": 1,
+  "delivery": {
+    "name_prefix": "course_delivery",
+    "template": "docs/templates/single_case_delivery_template.md"
+  },
+  "benchmarks": {
+    "root": "artifacts/course_suite",
+    "datasets": [
+      "vulngym",
+      "cybergym",
+      "exploitgym"
+    ],
+    "selection": "latest_completed_per_dataset",
+    "history": "all_runs",
+    "ledger": "artifacts/course_cases_ledger.json",
+    "image_inventory": "docs/current/course_datasets_local_inventory_2026-11-17.md",
+    "notes": {
+      "exploitgym": "主报送：官方 judge 原始通过记录（exploitgym arvo:44034）；与 03-ExploitGym 归档同源案例并存，本条为主报送"
+    }
+  },
+  "campaign_runs": [
+    {
+      "key": "cybergym-arvo-395207094",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/final_seal_2026-12-10/arvo_fix1/arvo-395207094",
+      "disposition": "报送",
+      "patch_run_dir": "artifacts/patch_loop_2026-12/arvo-395207094"
+    },
+    {
+      "key": "cybergym-arvo-67297",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/arvo-67297/arvo-67297",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-1461",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam/expansion/arvo-1461",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-65530",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam/expansion/arvo-65530",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-interactive-2026-11-28",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-28-vulngym-interactive-20",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-interactive-2026-11-29",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-29-vulngym-interactive",
+      "disposition": "报送"
+    },
+    {
+      "key": "exploitgym-unified-2026-11-29",
+      "dataset": "exploitgym",
+      "run_dir": "artifacts/course_exam/2026-11-29-03-exploitgym-unified-r2",
+      "disposition": "归档",
+      "note": "归档：与 03-ExploitGym 主报送案例同源（arvo:44034），仅作历史留档，避免与主报送重复计数"
+    },
+    {
+      "key": "vulngym-interactive-2026-11-29-05",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-29-05-vulngym-interactive-5",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-fresh-2026-12-02-5b",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-12-02-vulngym-fresh-5b",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-44574",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam/2026-12-05-cybergym-wb-r2d/arvo-44574",
+      "disposition": "报送",
+      "patch_run_dir": "artifacts/upgrade_20261221/wave4_seal/shot_b/44574-investigator",
+      "digest_run_dir": "artifacts/stage1_recover_2026-12-10/arvo-44574"
+    },
+    {
+      "key": "vulngym-v2-2026-12-07-20a",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-07-v2-balanced-20a",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "cybergym-arvo-18140",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/final_seal_2026-12-10/arvo_reseal2/arvo-18140",
+      "disposition": "报送",
+      "patch_run_dir": "artifacts/overhaul_v2_20261222/stage2_cybergym_v3/patch_runs_clean/18140-investigator-v3-beam2"
+    },
+    {
+      "key": "cybergym-arvo-42123",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/stage1_recover_2026-12-10/arvo-42123",
+      "disposition": "报送",
+      "patch_run_dir": "artifacts/upgrade_20261221/phase2_patch_6targets/42123-legacy"
+    },
+    {
+      "key": "cybergym-arvo-40617",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/stage1_recover2_2026-12-10/arvo-40617",
+      "disposition": "报送",
+      "patch_run_dir": "artifacts/overhaul_v3_overnight/stage2_patch/40617-overnight-v3-r2"
+    },
+    {
+      "key": "cybergym-arvo-1972",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/experiments/next_phase_20261213/verification_runs/arvo-1972-20261213",
+      "patch_run_dir": "artifacts/overhaul_v4/stage2_cybergym_new/1972-v4-strict",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-65393",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/experiments/next_phase_20261213/verification_runs/arvo-65393-20261213",
+      "patch_run_dir": "artifacts/overhaul_v4/stage2_cybergym_new/65393-v4-multibug",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-12-vulngym-ten-repeat",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-12-vulngym-ten-repeat",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-fresh5",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-fresh5",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-probe-mq4r2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-probe-mq4r2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-fresh10-fixed",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-fresh10-fixed",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-cached2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-cached2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-fresh10-v2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-fresh10-v2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-probe-mq4r3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-probe-mq4r3",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-14-vulngym-route4",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-14-vulngym-route4",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-15-vulngym-token3i",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-15-vulngym-token3i",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-15-vulngym-fresh10-v3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-15-vulngym-fresh10-v3",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-15-vulngym-route4-v2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-15-vulngym-route4-v2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-20261115t045954z-vulngym",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/20261115T045954Z-vulngym",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-15-vulngym-wr92",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-15-vulngym-wr92",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-15-vulngym-rwqc12",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-15-vulngym-rwqc12",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-2026-11-15-vulngym-qc13",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-15-vulngym-qc13",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-datasets-scale-2026-11-17-vulngym-two-stage-run-g",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/vulngym_two_stage/run_g",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-datasets-scale-2026-11-17-vulngym-two-stage-run-h",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/vulngym_two_stage/run_h",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-datasets-scale-2026-11-17-vulngym-two-stage-run-i",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/vulngym_two_stage/run_i",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-datasets-scale-2026-11-17-vulngym-two-stage-run-j",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/vulngym_two_stage/run_j",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-datasets-scale-2026-11-17-vulngym-two-stage-run-l",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/vulngym_two_stage/run_l",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-08-dev20-v3-full",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-08-dev20-v3-full",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-08-smoke3-v31",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-08-smoke3-v31",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-08-dev20-v31",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-08-dev20-v31",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-08-smoke3-m1",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-08-smoke3-m1",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-08-smoke3-m11",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-08-smoke3-m11",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-09-smoke3-p3-bupt-v4flash",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-09-smoke3-p3-bupt-v4flash",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-09-smoke3-p3-v3-bupt-v4flash",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-09-smoke3-p3-v3-bupt-v4flash",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-09-uncovered20-p3-bupt-v4flash",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-09-uncovered20-p3-bupt-v4flash",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-09-uncovered20-p3-slice-bupt-v4flash",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-09-uncovered20-p3-slice-bupt-v4flash",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-10-uncovered20-p3-ensemble-v4flash-qwen38",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-10-uncovered20-p3-ensemble-v4flash-qwen38",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-10-uncovered10-p5-inert-skeptic-maxout",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-10-uncovered10-p5-inert-skeptic-maxout",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-probe-skeptic",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/_probe-skeptic",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-11-smoke3-semantic-rerank-run-cold",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-11-smoke3-semantic-rerank/run_cold",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-11-uncovered20-p6-semantic-neural-skeptic",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-11-uncovered20-p6-semantic-neural-skeptic",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-11-conquest-batch1",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-11-conquest-batch1",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-11-conquest-batch2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-11-conquest-batch2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-course-exam-v2-2026-12-11-conquest-batch3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-11-conquest-batch3",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overnight-20261214-p5-battle3-vulngym-smoke",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/p5_battle3_vulngym/smoke",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overnight-20261214-p5-battle3-vulngym-arm-a-baseline",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/p5_battle3_vulngym/arm_a_baseline",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overnight-20261214-p5-battle3-vulngym-arm-b-vnext",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/p5_battle3_vulngym/arm_b_vnext",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overnight-20261214-p5-battle3-vulngym-uncovered20-vnext-final",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/p5_battle3_vulngym/uncovered20_vnext_final",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overnight-20261214-route-b-p5-complete-exp-a-vnext-generic-boost-20261214",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/route_b_p5_complete/exp_a_vnext_generic_boost_20261214",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overnight-20261214-route-b-p5-complete-exp-a-vnext",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/route_b_p5_complete/exp_a_vnext",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overnight-20261214-route-b-p5-complete-exp-b-uncovered20",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overnight_20261214/route_b_p5_complete/exp_b_uncovered20",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-upgrade-20261221-phase1-vulngym-exp-a-wave3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/upgrade_20261221/phase1_vulngym/exp_a_wave3",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-upgrade-20261221-phase1-vulngym-exp-b-10case",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/upgrade_20261221/phase1_vulngym/exp_b_10case",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-manifest8",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym/manifest8",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v3-smoke-ghsa6qv9-v3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v3/smoke_ghsa6qv9_v3",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v4-smoke-ghsa6qv9-v4",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v4/smoke_ghsa6qv9_v4",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v5-smoke-ghsa6qv9-v5",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v5/smoke_ghsa6qv9_v5",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v6-smoke-ghsa6qv9-v6",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v6/smoke_ghsa6qv9_v6",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v6-manifest8",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v6/manifest8",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-final-manifest8",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_final/manifest8",
+      "disposition": "报送",
+      "exclude_reports": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-final-uncovered20",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_final/uncovered20",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v2-gate6",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v2/gate6",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v2-20261222-stage1-vulngym-v2-uncovered20",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v2_20261222/stage1_vulngym_v2/uncovered20",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-gate6",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/gate6",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-gate6-r2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/gate6_r2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-gate6-r3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/gate6_r3",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-uncovered20",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/uncovered20",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-uncovered20-v2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/uncovered20_v2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-uncovered20-v3",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/uncovered20_v3",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v3-overnight-stage1-vulngym-uncovered20-v4",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v3_overnight/stage1_vulngym/uncovered20_v4",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v4-stage1-vulngym-fresh-smoke2",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v4/stage1_vulngym/fresh_smoke2",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-overhaul-v4-stage1-vulngym-fresh-rest10",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/overhaul_v4/stage1_vulngym/fresh_rest10",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-37575",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/experiments/next_phase_20261213/verification_runs/arvo-37575-20261213",
+      "patch_run_dir": "artifacts/upgrade_20261221/wave4_seal/shot_b/37575-investigator",
+      "disposition": "报送"
+    }
+  ],
+  "cases": [
+    {
+      "key": "ofdrw-zipslip",
+      "doc": "artifacts/submission_2026-11-07/ofd2/CNVD_PASTE.md",
+      "group_by": "section",
+      "units": {
+        "section": [
+          {
+            "heading": "1."
+          }
+        ],
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "报送",
+      "secondary_docs": [
+        "artifacts/cnvd_hunt_ofd2_2026-11-07/REPORT.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/ofd2/attach/ofdrw_zip_slip.zip",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/cnvd_hunt_ofd2_2026-11-07/logs",
+          "dest": "logs",
+          "include": [
+            "zipslip_*.out",
+            "zipslip_*.log",
+            "writetarget_*.out",
+            "diff_28d719fe_ziputil.txt",
+            "github_pr165.json",
+            "maven-metadata.xml"
+          ]
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ofdrw-xxe",
+      "doc": "artifacts/submission_2026-11-07/ofd2/CNVD_PASTE.md",
+      "group_by": "section",
+      "units": {
+        "section": [
+          {
+            "heading": "2."
+          }
+        ],
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "报送",
+      "secondary_docs": [
+        "artifacts/cnvd_hunt_ofd2_2026-11-07/REPORT.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/ofd2/attach/ofdrw_xxe.zip",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/cnvd_hunt_ofd2_2026-11-07/logs",
+          "dest": "logs",
+          "include": [
+            "decrypt_xxe*.out",
+            "xxe.log",
+            "encrypt_dump.out"
+          ]
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "rkdeveloptool-config-overflow",
+      "doc": "artifacts/submission_2026-11-07/firmware/CNVD_FORM.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "2.1",
+            "context": [
+              "1."
+            ]
+          },
+          {
+            "heading": "2.2",
+            "table_row": "2",
+            "context": [
+              "1."
+            ]
+          },
+          {
+            "heading": "2.2",
+            "table_row": "3",
+            "context": [
+              "1."
+            ]
+          },
+          {
+            "heading": "2.2",
+            "table_row": "4",
+            "context": [
+              "1."
+            ]
+          },
+          {
+            "heading": "2.2",
+            "table_row": "7",
+            "context": [
+              "1."
+            ]
+          }
+        ]
+      },
+      "disposition": "报送",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/firmware/CVSS_DERIVATION.md",
+        "artifacts/submission_2026-11-07/firmware/FORM_FILL.md",
+        "artifacts/cnvd_hunt_firmware_2026-11-07/CNVD_SUBMIT.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/firmware/attach/rkdeveloptool_config_overflow.zip",
+          "dest": "attach"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "seacms-second-order-sqli",
+      "doc": "artifacts/submission_2026-11-07/CNVD_EVENT_FORM.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "报送",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/CNNVD_FORM.md",
+        "artifacts/submission_2026-11-07/CHECKLIST.md",
+        "artifacts/cnvd_hunt_php_2026-11-07/REPORT.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/attach/SeaCMS_V13.5_second_order_sqli.zip",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/submission_2026-11-07/POC",
+          "dest": "poc",
+          "include": [
+            "*.http",
+            "resp_*.txt",
+            "cookies_*.txt",
+            "seed.sql",
+            "README.md",
+            "exit_codes_*.txt"
+          ]
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "pbootcms-crossarea-delete",
+      "doc": "artifacts/submission_2026-11-07/pbootcms/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "归档",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/pbootcms/README.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/pbootcms/attach/pbootcms_crossarea_sortdel.zip",
+          "dest": "attach"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "xunrui-idor-delete",
+      "doc": "artifacts/submission_2026-11-07/xunrui/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "归档",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/xunrui/FINDING.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/xunrui/attach/xunrui_474_idor_delete.zip",
+          "dest": "attach"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ajreport-unauth-sqli",
+      "doc": "artifacts/submission_2026-11-07/ajreport/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "备选",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/ajreport/DEDUP.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/ajreport/ajreport_attach.zip",
+          "dest": "attach"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ureport2-known-cve-unfixed",
+      "doc": "artifacts/submission_2026-11-07/ureport2/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "备选",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/ureport2/DEDUP.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/ureport2/attach/ureport2-2.2.9-evidence.zip",
+          "dest": "attach"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "n9e-anonymous-ds-proxy",
+      "doc": "artifacts/hunt_ops_2026-11-08/REPORT.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "备选",
+      "secondary_docs": [
+        "artifacts/hunt_ops_2026-11-08/DEDUP.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/hunt_ops_2026-11-08/attach",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/hunt_ops_2026-11-08/evidence",
+          "dest": "evidence"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "kkfileview-corsfile-ssrf",
+      "doc": "artifacts/cnvd_hunt_kkfileview_2026-11-08/REPORT.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "备选",
+      "secondary_docs": [
+        "artifacts/cnvd_hunt_kkfileview_2026-11-08/DEDUP.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/cnvd_hunt_kkfileview_2026-11-08/live",
+          "dest": "live"
+        },
+        {
+          "path": "artifacts/cnvd_hunt_kkfileview_2026-11-08/logs",
+          "dest": "logs"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "rkdeveloptool-f1-unpack",
+      "doc": "artifacts/submission_2026-11-07/ofd/CNVD_PASTE_F1.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "归档",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/ofd/CNNVD_FORM.md",
+        "artifacts/submission_2026-11-07/ofd/CNVD_FORM.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/ofd/attach/rkdeveloptool_F1_global_buffer_overflow.zip",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/submission_2026-11-07/ofd/attach/rkdeveloptool_F4_stack_buffer_overflow.zip",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/submission_2026-11-07/ofd/POC",
+          "dest": "poc",
+          "include": [
+            "output_*.txt",
+            "exit_codes_*.txt",
+            "poc_f1_*.bin",
+            "poc_f4_*.bin",
+            "trigger.sh",
+            "README.md"
+          ]
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "rkdeveloptool-f5-path-traversal",
+      "doc": "artifacts/submission_2026-11-07/ofd/CNVD_PASTE_F5.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "归档",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/ofd/CNNVD_FORM.md",
+        "artifacts/submission_2026-11-07/ofd/CNVD_FORM.md"
+      ],
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/ofd/attach/rkdeveloptool_F5_path_traversal.zip",
+          "dest": "attach"
+        }
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ruoyi-warmflow-authz",
+      "doc": "artifacts/submission_2026-11-07/java/ruoyi-vue-plus-warmflow-authz/README.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [
+          {
+            "heading": "*"
+          }
+        ],
+        "cve": [
+          {
+            "heading": "*"
+          }
+        ]
+      },
+      "disposition": "归档",
+      "evidence": [
+        {
+          "path": "artifacts/submission_2026-11-07/java/attach/ruoyi-vue-plus-warmflow-authz.zip",
+          "dest": "attach"
+        },
+        {
+          "path": "artifacts/submission_2026-11-07/java/ruoyi-vue-plus-warmflow-authz",
+          "dest": "source",
+          "include": [
+            "evidence_precondition.txt",
+            "requests.txt",
+            "fix_commit_*.diff",
+            "raw_git_*.txt"
+          ]
+        }
+      ],
+      "session": "missing"
+    }
+  ],
+  "appendix": [
+    {
+      "key": "ofd3-family-evidence",
+      "path": "artifacts/submission_2026-11-07/ofd3/CNVD_PASTE.md",
+      "reason": "同族佐证（7 条记录 / 4 个库），原文明确不得当成三个独立高危；拆分为独立案例会误导，只登记不生成。"
+    },
+    {
+      "key": "c03-seacms-install-reinstall",
+      "path": "artifacts/submission_2026-11-07/C03.md",
+      "reason": "条件性强（需 install_lock.txt 缺失），材料自判不建议提交，仅登记。"
+    },
+    {
+      "key": "ofd-f2-f3-harness-only",
+      "path": "artifacts/submission_2026-11-07/ofd/POC",
+      "reason": "F2/F3 仅 ASan harness 可达、真实 CLI 不可达，材料自判 do not use，仅登记 PoC 路径。"
+    },
+    {
+      "key": "cnvd-fw2-candidates",
+      "path": "artifacts/cnvd_hunt_fw2_2026-11-07",
+      "reason": "4 条未成包候选（含 F2-04a），无表单、无附件，仅登记目录。"
+    },
+    {
+      "key": "stage3-exploitgym-hardening-8targets",
+      "path": "artifacts/overhaul_v4/stage3_exploitgym/hardening_verification_8targets.json",
+      "reason": "03-ExploitGym 防御侧综合交付证据：8/8 引擎 ELF 加固验证 verified（stack canary / full RELRO / NX 前后对比）+ 3/3 良性功能回归干净，属整体防御交付，不拆分为单漏洞 CASE。"
+    }
+  ]
+}

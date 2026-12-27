@@ -1,0 +1,105 @@
+{
+  "exporter_version": "1.0.0",
+  "run_id": "2026-10-22-real-e2e-current",
+  "repo_url": "https://github.com/nltk/nltk",
+  "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+  "source_root": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym\\src\\nltk",
+  "repo_prefix": "nltk/",
+  "selection_policy": "all_validated",
+  "line_tolerance": 5,
+  "accepted": 1,
+  "rejected": 15,
+  "rejected_rows": [
+    {
+      "finding_id": "vulnerability-ccd941b6-0fbf-44d8-986d-3e7a2c878ee0",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-7f7214ef-893d-456c-b60d-8618e2b8e604",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-92c86dea-3ceb-4c00-819d-445a86213daf",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-49514225-21ea-46ee-b5f8-313fa91b3b40",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-5d24babb-30f1-46d5-b3a4-4eda88b29813",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-d0ec894c-90e9-421e-a8d7-09b99c79d805",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-54641c1c-7129-4ac6-85c3-41fbe471441a",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-cedbbea3-d49a-438a-80f6-497d1b9d3bee",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-76074850-62a5-46ab-aaba-fde4cbca1b9d",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-023ecd1d-7ffc-4d02-8d22-bab52f1f9699",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-767e10cb-5da2-4f54-9052-80bd6f1d39a7",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-ff77400c-ff70-44c4-8326-6a08e1f95c85",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-63fbe301-39f1-47b5-ab4d-bfbfa32a5900",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-5657c362-2144-4bad-b38d-c01a1f0d7823",
+      "reasons": [
+        "entry_point: missing file"
+      ]
+    },
+    {
+      "finding_id": "vulnerability-e0883eb9-beae-4a7e-90e0-f804fb1282f8",
+      "reasons": [
+        "entry_point: missing file",
+        "critical_operation: path 'tools/find_deprecated.py' must be repo-root relative with 'nltk/' prefix"
+      ]
+    }
+  ]
+}

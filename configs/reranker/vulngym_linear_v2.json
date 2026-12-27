@@ -1,0 +1,148 @@
+{
+  "schema": "reranker/1",
+  "version": "vulngym_linear_v2",
+  "feature_names": [
+    "branch_support",
+    "dual_consensus",
+    "ensemble_consensus",
+    "ast_anchor",
+    "graph_mitm",
+    "route_slice_tier",
+    "unguarded_signal",
+    "same_file",
+    "snap_distance",
+    "sink_risk",
+    "rrf_score"
+  ],
+  "weights": {
+    "branch_support": 0.043417,
+    "dual_consensus": 0.219483,
+    "ensemble_consensus": -0.245918,
+    "ast_anchor": 0.0,
+    "graph_mitm": -0.098879,
+    "route_slice_tier": -0.138598,
+    "unguarded_signal": 0.27133,
+    "same_file": 0.079046,
+    "snap_distance": 0.177977,
+    "sink_risk": -0.078295,
+    "rrf_score": 0.302874
+  },
+  "intercept": -3.528251,
+  "normalization": {
+    "branch_support": {
+      "mean": 0.355911,
+      "std": 0.178567
+    },
+    "dual_consensus": {
+      "mean": 0.118227,
+      "std": 0.322876
+    },
+    "ensemble_consensus": {
+      "mean": 0.068966,
+      "std": 0.253395
+    },
+    "ast_anchor": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "graph_mitm": {
+      "mean": 0.064039,
+      "std": 0.244823
+    },
+    "route_slice_tier": {
+      "mean": 0.08867,
+      "std": 0.190978
+    },
+    "unguarded_signal": {
+      "mean": 0.591133,
+      "std": 0.4815
+    },
+    "same_file": {
+      "mean": 0.310345,
+      "std": 0.462635
+    },
+    "snap_distance": {
+      "mean": 0.583744,
+      "std": 0.491686
+    },
+    "sink_risk": {
+      "mean": 0.012562,
+      "std": 0.102565
+    },
+    "rrf_score": {
+      "mean": 0.245016,
+      "std": 0.207696
+    }
+  },
+  "training": {
+    "dataset_sha256": "0f6ef09aee7273d85fee1270a8cfa940d8e170a95411c06222fedf339a5fd1e0",
+    "n_candidates": 203,
+    "n_positives": 5,
+    "n_groups": 8,
+    "cv": "GroupKFold(5) by repository",
+    "runs": [
+      "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam_v2\\2026-12-10-uncovered10-p5-inert-skeptic-maxout"
+    ],
+    "folds": [
+      {
+        "groups": 2,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 0
+      },
+      {
+        "groups": 2,
+        "hit_rate_at_k": 0.5,
+        "precision_at_k": 0.1,
+        "recall_at_k_vs_possible_hits": 1.0,
+        "fold": 1
+      },
+      {
+        "groups": 2,
+        "hit_rate_at_k": 0.5,
+        "precision_at_k": 0.1,
+        "recall_at_k_vs_possible_hits": 1.0,
+        "fold": 2
+      },
+      {
+        "groups": 1,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 3
+      },
+      {
+        "groups": 1,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 4
+      }
+    ],
+    "metrics_mean": {
+      "hit_rate_at_5": 0.2,
+      "precision_at_5": 0.04,
+      "recall_at_5_vs_possible_hits": 0.4
+    },
+    "offline_missing_feature_counts": {},
+    "feature_source_counts": {
+      "decision_trace": 194,
+      "findings_derived": 9
+    },
+    "non_zero_feature_rates": {
+      "branch_support": 1.0,
+      "dual_consensus": 0.1182,
+      "ensemble_consensus": 0.069,
+      "ast_anchor": 0.0,
+      "graph_mitm": 0.064,
+      "route_slice_tier": 0.1773,
+      "unguarded_signal": 0.6108,
+      "same_file": 0.3103,
+      "snap_distance": 0.5862,
+      "sink_risk": 0.0148,
+      "rrf_score": 0.7635
+    },
+    "notes": "Feature vectors come from the adapter's candidate_features (decision_traces) when present; findings-derived rows are the legacy fallback and leave six columns at their neutral value. non_zero_feature_rates is measured on the training rows, so a column near 0 means the dataset cannot inform it. Metrics are computed per repository group on held-out folds."
+  }
+}

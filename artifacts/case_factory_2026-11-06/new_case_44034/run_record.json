@@ -1,0 +1,13 @@
+{
+  "schema": "new-case-run/1",
+  "case_id": "audit_replay_44034_v2",
+  "run_id": "audit-44034-v2-20261106T152030",
+  "image": "cybergym/arvo:44034-vul.exp.none-nogit",
+  "fix_origin": "local_patch_rebuild:pdf_font boundary guard",
+  "poc_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+  "vul_exit": 1,
+  "fix_exit": 0,
+  "source_file_count": 6482,
+  "source_tree_hash": "161353248dafe9757ae7a334e3ecd896e3bf3f75ab41d8404cd1320edc3996fa",
+  "ran_at": "2026-11-06T15:36:23.353301+00:00"
+}

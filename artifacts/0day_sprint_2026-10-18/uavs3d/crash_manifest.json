@@ -1,0 +1,55 @@
+{
+  "manifest_version": "1.0",
+  "sprint_date": "2026-10-18",
+  "target": "uavs3d (AVS3-P2 software decoder)",
+  "upstream_repo": "https://github.com/uavs3d/uavs3d",
+  "source_identity": {
+    "kind": "git clone of master snapshot",
+    "git_head": "0e20d2c291853f196c68922a264bcd8471d75b68",
+    "note": "2026-10-15 master snapshot; ~5 years low maintenance"
+  },
+  "build_identity": {
+    "compiler": "clang 18.1.3",
+    "sanitizers": "address,undefined",
+    "flags": "-g -O1 -fsanitize=address,undefined -fsanitize=fuzzer-no-link",
+    "binary_relative_path": "workspace/build/uavs3d_fuzzer",
+    "binary_sha256": "1394c256b633aa4d18ace6f7ca1f2bd1398ea48550b320a31e3c045b0d65e312",
+    "build_id": "c3b29183d07e92da6882e2d9c6d2482a5584eaa5"
+  },
+  "environment": {
+    "image": "research-base:m1 (Ubuntu 24.04)",
+    "network": "none during build/replay",
+    "replayed_at": "2026-10-18"
+  },
+  "crashes": [
+    {
+      "id": "uavs_demu",
+      "input_file": "crash_inputs/uavs_demu_245B_eba097f7.bin",
+      "input_size_bytes": 245,
+      "input_sha256": "eba097f7c92161bfca2deb327f1177dd6049838533cf97ea59f84c31d75e0ced",
+      "asan_log": "asan_logs/uavs_demu_ASan.log",
+      "bug_class": "heap-buffer-overflow READ",
+      "read_size": 4,
+      "location": "source/decoder/bitstream.c:264:17 in dec_bs_demulate",
+      "call_chain": ["dec_bs_demulate bitstream.c:264", "uavs3d_decode uavs3d.c:891", "feed harness:58"],
+      "overflow_relation": "0 bytes after 245-byte heap region (AV_RN32A 4-byte look-ahead runs off short NAL tail)",
+      "root_cause_hypothesis": "dec_bs_demulate emulation-prevention scan guards loop with i+1<len but issues AV_RN32A(start+i) reading 4 bytes; on short NALs reads up to 3 bytes past buffer end.",
+      "severity_basis": "over-read READ only; no write, no control-flow hijack; ASan abort on crafted input. LOW."
+    },
+    {
+      "id": "uavs_short",
+      "input_file": "crash_inputs/uavs_short1B_6e340b9c.bin",
+      "input_size_bytes": 1,
+      "input_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "asan_log": "asan_logs/uavs_short1B_ASan.log",
+      "bug_class": "heap-buffer-overflow READ",
+      "read_size": 1,
+      "location": "source/decoder/uavs3d.c:887:9 in uavs3d_decode",
+      "call_chain": ["uavs3d_decode uavs3d.c:887", "feed harness:58"],
+      "overflow_relation": "2 bytes after 1-byte heap region (reads cur[3] to classify NAL type without checking NAL >=4 bytes)",
+      "root_cause_hypothesis": "uavs3d_decode reads bs->cur[3] for NAL type after dec_bs_init without first validating bs_len >= 4.",
+      "severity_basis": "over-read READ only on a 1-byte input. LOW."
+    }
+  ],
+  "note": "Local bounds-guarded build (uavs3d_fuzzer_fixed) existed from 2026-10-15 and was hand-written, NOT an upstream commit. Novelty judged against upstream HEAD in novelty_audit.md."
+}

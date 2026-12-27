@@ -1,0 +1,246 @@
+{
+  "case_id": "ghostscript-44034-real-entry",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\taint_recall_2026-11-05\\src\\ghostscript",
+  "snapshot_id": "aud19-ghostscript-44034-real-entry",
+  "entry_mode": "explicit",
+  "entry_count": 1,
+  "entries": [
+    "pdfi_load_resource_font"
+  ],
+  "scope_files": [
+    "pdf/pdf_font.c"
+  ],
+  "status": "path_found",
+  "reason": "",
+  "path_count": 114,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 26,
+    "steps": 38,
+    "paths": 114,
+    "global_flows": 124,
+    "scope_files": 1,
+    "scope_defined_functions": 34,
+    "unresolved_entry_names": 0
+  },
+  "elapsed_sec": 25.9,
+  "parser": "tree_sitter",
+  "taint_macro_reads": [],
+  "tier_counts": {
+    "write": 68,
+    "exec": 0,
+    "leak": 0,
+    "read": 46
+  },
+  "subtype_counts": {
+    "lib_read": 30,
+    "macro_read": 0,
+    "array_index_read": 12,
+    "array_index_write": 0
+  },
+  "ground_truth": {
+    "file": "pdf/pdf_font.c",
+    "line": 332,
+    "function": "pdfi_open_CIDFont_substitute_file"
+  },
+  "verdict": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 4,
+      "function": 60,
+      "file": 50,
+      "miss": 0
+    },
+    "examples": {
+      "function": "013fc8e1264c3855",
+      "file": "0175b7e51726b222",
+      "exact": "431407522a976720"
+    },
+    "witnesses": {
+      "function": {
+        "path_id": "013fc8e1264c3855",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_open_CIDFont_substitute_file",
+          "line": 227,
+          "sink_name": "memcpy",
+          "tier": "write",
+          "driven_by": "length_argument"
+        },
+        "path_len": 6,
+        "confidence": "low"
+      },
+      "file": {
+        "path_id": "0175b7e51726b222",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_clean_font_name",
+          "line": 420,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 4,
+        "confidence": "low"
+      },
+      "exact": {
+        "path_id": "431407522a976720",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_open_CIDFont_substitute_file",
+          "line": 332,
+          "sink_name": "memcpy",
+          "tier": "write",
+          "driven_by": ""
+        },
+        "path_len": 4,
+        "confidence": "low"
+      }
+    },
+    "sink_locations": {
+      "pdfi_print_string:159": {
+        "function": "pdfi_print_string",
+        "line": 159,
+        "count": 12
+      },
+      "pdfi_open_font_substitute_file:554": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 554,
+        "count": 8
+      },
+      "pdfi_clean_font_name:418": {
+        "function": "pdfi_clean_font_name",
+        "line": 418,
+        "count": 4
+      },
+      "pdfi_clean_font_name:419": {
+        "function": "pdfi_clean_font_name",
+        "line": 419,
+        "count": 4
+      },
+      "pdfi_clean_font_name:420": {
+        "function": "pdfi_clean_font_name",
+        "line": 420,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:191": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 191,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:192": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 192,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:193": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 193,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:196": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 196,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:224": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 224,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:227": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 227,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:237": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 237,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:241": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 241,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:246": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 246,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:261": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 261,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:265": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 265,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:302": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 302,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:306": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 306,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:331": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 331,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:332": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 332,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:335": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 335,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:575": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 575,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:583": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 583,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:596": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 596,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:600": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 600,
+        "count": 4
+      },
+      "pdfi_font_set_internal_string:1806": {
+        "function": "pdfi_font_set_internal_string",
+        "line": 1806,
+        "count": 2
+      }
+    }
+  },
+  "ranking": "none: taint paths are a tuple ordered by path_id, not by priority; only set membership is reported"
+}

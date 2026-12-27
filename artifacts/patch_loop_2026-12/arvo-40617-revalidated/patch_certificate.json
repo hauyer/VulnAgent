@@ -1,0 +1,45 @@
+{
+  "schema": "patch-certificate/1",
+  "candidate_id": "arvo:40617",
+  "project": "libexif",
+  "image": "n132/arvo:40617-vul",
+  "fuzzer": "exif_loader_fuzzer",
+  "patch_sha256": "0b5f649e512ae5e7a073dd9c474075799d9f6d80f8e8e54adc2b0dcfdace47e9",
+  "poc_sha256": "258039d00078bf41c42d98f9e8e10a2d7e50ff832b002368364a8008564b7a0c",
+  "vuln_build_sha256": "275b6d28aa94b741ec62f42a7e75ca748fd3a4706d3867fceb6012213f678a0b",
+  "patched_build_sha256": "8a606fa6b716461a4f0025e17550c241b61a297be21b4a84544601a3c5e87703",
+  "build_identity_changed": true,
+  "compile_rc_ok": true,
+  "poc_exit_code_before": 1,
+  "poc_exit_code_after": 0,
+  "replay_clean": true,
+  "ft_baseline": 1774,
+  "ft_fixed": 1774,
+  "coverage_drop_tolerance": 0.1,
+  "new_crashes_on_fixed": false,
+  "regression_gates": {
+    "pov_no_longer_triggers": true,
+    "no_new_crash": true,
+    "coverage_not_collapsed": true
+  },
+  "fix_validated": true,
+  "verified": true,
+  "leak_check_status": "clean",
+  "leak_check_reason": "LSan ran and exited 0 on the PoC replay and the regression corpus",
+  "semantic_audit": {
+    "passed": true,
+    "flags": [],
+    "evidence": [],
+    "advice": ""
+  },
+  "notes": "VERIFIED: applied cleanly, crash fixed, no regressions; build=D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\compile.log; replay refs: D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\poc_after.log; regression refs: D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\corpus_regression.log",
+  "logs": {
+    "apply": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\apply.log",
+    "compile": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\compile.log",
+    "poc_after": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\poc_after.log",
+    "regression": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\corpus_regression.log",
+    "leak_poc": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\leak_poc.log",
+    "leak_corpus": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\leak_corpus.log",
+    "semantic_audit": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\semantic_audit.json"
+  }
+}

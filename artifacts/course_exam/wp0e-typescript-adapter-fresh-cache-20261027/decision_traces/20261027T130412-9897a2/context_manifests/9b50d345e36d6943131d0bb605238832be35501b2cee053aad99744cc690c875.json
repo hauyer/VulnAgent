@@ -1,0 +1,117 @@
+{
+  "context_identity": {
+    "commit": "50cd76d8a3f2fc06d1a5af63840abd3d7a1bcd02",
+    "entry_id": "entry-00442",
+    "repo_url": "https://github.com/paperclipai/paperclip",
+    "report_id": "GHSA-XFQJ-R5QW-8G4J",
+    "run_id": "20261027T130412-9897a2",
+    "snapshot_method": "codeload_tarball",
+    "snapshot_sha256": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9"
+  },
+  "context_manifest_id": "9b50d345e36d6943131d0bb605238832be35501b2cee053aad99744cc690c875",
+  "files_considered": 6,
+  "files_omitted": [
+    {
+      "file": "ui/src/api/access.ts",
+      "reason": "prompt_character_budget"
+    },
+    {
+      "file": "server/src/__tests__/cli-auth-routes.test.ts",
+      "reason": "prompt_character_budget"
+    },
+    {
+      "file": "cli/src/config/server-bind.ts",
+      "reason": "prompt_character_budget"
+    },
+    {
+      "file": "server/src/__tests__/issue-comment-cancel-routes.test.ts",
+      "reason": "prompt_character_budget"
+    }
+  ],
+  "files_selected": [
+    {
+      "file": "server/src/routes/access.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 24,
+          "start_line": 8
+        },
+        {
+          "end_line": 59,
+          "start_line": 30
+        },
+        {
+          "end_line": 111,
+          "start_line": 95
+        },
+        {
+          "end_line": 274,
+          "start_line": 257
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 2757,
+      "rank": 1,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 390,
+        "sink_line_count": 65,
+        "source_line_count": 0
+      },
+      "sha256": "8bdf2cb47694a57f70b3dcc52c2e275ac475a77dfea470467d60bb9bf48a7612",
+      "shown_line_count": 82,
+      "status": "read",
+      "total_lines": 2940
+    },
+    {
+      "file": "packages/adapter-utils/src/server-utils.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 71,
+          "start_line": 55
+        },
+        {
+          "end_line": 258,
+          "start_line": 241
+        },
+        {
+          "end_line": 305,
+          "start_line": 279
+        },
+        {
+          "end_line": 496,
+          "start_line": 479
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 3034,
+      "rank": 5,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 48,
+        "sink_line_count": 10,
+        "source_line_count": 0
+      },
+      "sha256": "73b500ee49f6179070d5ac9ef8ba55538d926764fb98d0e7a5392ea61f61f753",
+      "shown_line_count": 80,
+      "status": "read",
+      "total_lines": 1191
+    }
+  ],
+  "input_token_budget": null,
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "max_files": 6,
+  "max_user_prompt_characters": 9000,
+  "prompt_template_version": "course_vulngym_localization/2",
+  "public_input_sha256": "0bad7d36e0bf892b2edb5d2a3cd5a5ff3b001f4c9a444bc4327cc735dcd53548",
+  "ranked_files_not_considered": 276,
+  "schema": "vulngym_localization_context/1",
+  "schema_version": 1,
+  "source_excerpt_text_persisted": false,
+  "system_prompt_sha256": "11c6d9220739ec67cbb0e9f7e9338998a5c05deb5a2d2005c49e958edea5a169",
+  "user_prompt_characters": 5944,
+  "user_prompt_sha256": "6be1a50b04ee019f76fab2e61cbd2d7bf89bbc21cdf6a111d45bf207b822bb28"
+}

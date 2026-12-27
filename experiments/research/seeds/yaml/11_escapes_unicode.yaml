@@ -1,0 +1,5 @@
+unicode: "héllo wörld 你好世界 \u00e9 \u2603 \U0001F600"
+escapes: "tab\there\nnewline\rcarriage\"quote\\backslash"
+nulls: [~, null, Null, NULL]
+booleans: [true, false, True, False, TRUE, FALSE, yes, no, on, off]
+special: "- start dash\n: start colon\n# not a comment in quotes"

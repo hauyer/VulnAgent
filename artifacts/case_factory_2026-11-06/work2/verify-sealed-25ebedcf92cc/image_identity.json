@@ -1,0 +1,16 @@
+{
+  "cmd": null,
+  "entrypoint": [
+    "/opt/vatools/kernel_supervisor.py"
+  ],
+  "image_id": "sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2",
+  "image_identity_mismatch": false,
+  "image_reference": "research-base:m1",
+  "recorded_image_digest": null,
+  "repo_digests": [
+    "research-base@sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2"
+  ],
+  "repo_tags": [
+    "research-base:m1"
+  ]
+}

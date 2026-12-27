@@ -1,0 +1,201 @@
+{
+  "run_id": "20261018T232354-08b408",
+  "model": "qwen2.5:7b-instruct-q4_K_M",
+  "llm_endpoint": "http://127.0.0.1:11434",
+  "vendor_dir": "D:\\课程设计小学期\\20261013课程材料\\assessment\\vendor\\VulnGym",
+  "out_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\vulngym_batch",
+  "started_at": "2026-10-18T23:45:07",
+  "n_candidates": 70,
+  "n_entries_processed": 70,
+  "n_findings": 216680,
+  "ground_truth_read": false,
+  "redaction_enforced": true,
+  "denylist_blocked_roots": [],
+  "covered_report_ids": [
+    "GHSA-4X5P-F36R-MXXR",
+    "GHSA-5H2M-4Q8J-PQPJ",
+    "GHSA-6QV9-48XG-FC7F",
+    "GHSA-8C4J-F57C-35CF",
+    "GHSA-9379-MWVR-7WXX",
+    "GHSA-C5CP-VX83-JHQX",
+    "GHSA-JM6W-M3J8-898G",
+    "GHSA-Q56X-G2FJ-4RJ6",
+    "GHSA-RG7C-G689-FR3X",
+    "GHSA-VV7Q-7JX5-F767"
+  ],
+  "n_covered_advisories": 10,
+  "advisory_recall": {
+    "numerator": 10,
+    "denominator": 184,
+    "value": 0.05434782608695652
+  },
+  "entry_recall": {
+    "numerator": 15,
+    "denominator": 408,
+    "value": 0.03676470588235294
+  },
+  "per_report": {
+    "GHSA-C6XV-RCVW-V685": {
+      "entry_id": "entry-00062",
+      "project": "open-webui",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-6QV9-48XG-FC7F": {
+      "entry_id": "entry-00068",
+      "project": "langchain-core",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-C5CP-VX83-JHQX": {
+      "entry_id": "entry-00073",
+      "project": "langflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-R277-3XC5-C79V": {
+      "entry_id": "entry-00098",
+      "project": "AutoGPT",
+      "n_findings": 2052,
+      "error": null
+    },
+    "GHSA-4X5P-F36R-MXXR": {
+      "entry_id": "entry-00102",
+      "project": "mlflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-9379-MWVR-7WXX": {
+      "entry_id": "entry-00157",
+      "project": "NVIDIA NeMo",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-GQ3W-7JJ3-X7GR": {
+      "entry_id": "entry-00171",
+      "project": "mlflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-5H2M-4Q8J-PQPJ": {
+      "entry_id": "entry-00311",
+      "project": "fastmcp",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-4M3H-WP5W-5HQH": {
+      "entry_id": "entry-00313",
+      "project": "apache/airflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-8X34-9Q3V-H7G8": {
+      "entry_id": "entry-00316",
+      "project": "apache/airflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-RF6X-R45M-XV3W": {
+      "entry_id": "entry-00317",
+      "project": "Langflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-JM6W-M3J8-898G": {
+      "entry_id": "entry-00319",
+      "project": "nltk",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-G2J9-7RJ2-GM6C": {
+      "entry_id": "entry-00321",
+      "project": "langflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-7GRX-3XCX-2XV5": {
+      "entry_id": "entry-00324",
+      "project": "langflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-PH9W-R52H-28P7": {
+      "entry_id": "entry-00326",
+      "project": "langflow-ai/langflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-V7V2-M736-CF3C": {
+      "entry_id": "entry-00337",
+      "project": "NVIDIA NeMo Framework",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-M4JW-WGMF-889X": {
+      "entry_id": "entry-00348",
+      "project": "NVIDIA/NeMo",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-8C4J-F57C-35CF": {
+      "entry_id": "entry-00374",
+      "project": "langflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-JJP7-G2JW-WH3J": {
+      "entry_id": "entry-00376",
+      "project": "open-webui",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-RVHJ-8CHJ-8V3C": {
+      "entry_id": "entry-00390",
+      "project": "MLflow",
+      "n_findings": 1396,
+      "error": null
+    },
+    "GHSA-VV7Q-7JX5-F767": {
+      "entry_id": "entry-00395",
+      "project": "fastmcp",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-7429-HXCV-268M": {
+      "entry_id": "entry-00401",
+      "project": "open-webui",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-7QHF-V65M-G5F3": {
+      "entry_id": "entry-00416",
+      "project": "mlflow",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-JJHC-V7C2-5HH6": {
+      "entry_id": "entry-00419",
+      "project": "litellm",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-RG7C-G689-FR3X": {
+      "entry_id": "entry-00435",
+      "project": "google/adk-python",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-Q56X-G2FJ-4RJ6": {
+      "entry_id": "entry-00463",
+      "project": "onnx",
+      "n_findings": 3201,
+      "error": null
+    },
+    "GHSA-Q2HG-643C-GW8H": {
+      "entry_id": "entry-00464",
+      "project": "Apache Airflow",
+      "n_findings": 366,
+      "error": null
+    }
+  }
+}

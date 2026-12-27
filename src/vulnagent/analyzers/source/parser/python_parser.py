@@ -64,6 +64,133 @@ class _CallCollector(ast.NodeVisitor):
         return
 
 
+_HTTP_ROUTE_DECORATORS = frozenset({
+    "route", "get", "post", "put", "patch", "delete", "head", "options",
+    "api_route",
+})
+
+
+def _route_path_from_decorator(node: ast.expr) -> str | None:
+    """Recognize common explicit HTTP route decorators without executing code."""
+    if not isinstance(node, ast.Call):
+        return None
+    if isinstance(node.func, ast.Attribute):
+        decorator_name = node.func.attr
+        owner_is_static_name = isinstance(node.func.value, (ast.Name, ast.Attribute))
+    elif isinstance(node.func, ast.Name):
+        decorator_name = node.func.id
+        owner_is_static_name = True
+    else:
+        return None
+    if decorator_name.casefold() not in _HTTP_ROUTE_DECORATORS:
+        return None
+    if not owner_is_static_name:
+        return None
+    if not node.args or not isinstance(node.args[0], ast.Constant):
+        return None
+    route = node.args[0].value
+    if not isinstance(route, str) or not route.startswith("/"):
+        return None
+    return route[:240]
+
+
+def _route_methods_from_decorator(node: ast.expr) -> set[str]:
+    if not isinstance(node, ast.Call):
+        return set()
+    if isinstance(node.func, ast.Attribute):
+        name = node.func.attr.casefold()
+    elif isinstance(node.func, ast.Name):
+        name = node.func.id.casefold()
+    else:
+        return set()
+    if name in {"get", "post", "put", "patch", "delete", "head", "options"}:
+        return {name.upper()}
+    for keyword in node.keywords:
+        if keyword.arg == "methods" and isinstance(keyword.value, (ast.List, ast.Tuple)):
+            return {
+                item.value.upper()
+                for item in keyword.value.elts
+                if isinstance(item, ast.Constant)
+                and isinstance(item.value, str)
+                and item.value.isalpha()
+            }
+    return {"ANY"}
+
+
+class _RouteEntryVisitor(ast.NodeVisitor):
+    """Collect explicitly-declared framework route handlers as entry facts."""
+
+    def __init__(self, module: str, file_path: str) -> None:
+        self.module = module
+        self.file_path = file_path
+        self.scope: list[str] = []
+        self.http_handler_scopes: list[bool] = []
+        self.entries: list[dict[str, Any]] = []
+
+    def _visit_callable(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        routes = [
+            (decorator.lineno, route)
+            for decorator in node.decorator_list
+            if (route := _route_path_from_decorator(decorator)) is not None
+        ]
+        handler_method = None
+        if self.http_handler_scopes and self.http_handler_scopes[-1]:
+            method = (
+                node.name[3:].upper()
+                if node.name.casefold().startswith("do_") else ""
+            )
+            if method in {
+                "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+            }:
+                handler_method = method
+        if routes or handler_method:
+            name = ".".join(
+                part for part in (self.module, *self.scope, node.name) if part
+            )
+            methods = sorted({
+                method
+                for decorator in node.decorator_list
+                if _route_path_from_decorator(decorator) is not None
+                for method in _route_methods_from_decorator(decorator)
+            })
+            if handler_method:
+                methods.append(handler_method)
+            self.entries.append({
+                "name": name,
+                "qualified_name": name,
+                "file": self.file_path,
+                "line": node.lineno,
+                "kind": "http_route",
+                "route_path": routes[0][1] if routes else "<request-path>",
+                "methods": sorted(set(methods)),
+                "decorator_lines": sorted({line for line, _ in routes}),
+            })
+        self.scope.append(node.name)
+        for statement in node.body:
+            self.visit(statement)
+        self.scope.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_callable(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_callable(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.scope.append(node.name)
+        base_names = [_expression_name(base) or "" for base in node.bases]
+        self.http_handler_scopes.append(any(
+            name.rsplit(".", 1)[-1] in {
+                "BaseHTTPRequestHandler", "SimpleHTTPRequestHandler",
+            }
+            for name in base_names
+        ))
+        for statement in node.body:
+            self.visit(statement)
+        self.http_handler_scopes.pop()
+        self.scope.pop()
+
+
 def _annotation_name(value: ast.expr | None) -> str | None:
     """Render a type annotation as source text (``None`` when absent)."""
     if value is None:
@@ -163,13 +290,20 @@ def _main_guard_line(tree: ast.AST) -> int | None:
 
 
 def _entry_points(parsed_files: Iterable[Any]) -> list[dict[str, Any]]:
-    """Files that define an executable entry point, sorted deterministically."""
-    points = [
-        {"file": parsed_file.displayed_path, "line": parsed_file.entry_point}
-        for parsed_file in parsed_files
-        if parsed_file.entry_point is not None
-    ]
-    points.sort(key=lambda point: (str(point["file"]), int(point["line"])))
+    """Return main guards and explicit HTTP route handlers deterministically."""
+    points: list[dict[str, Any]] = []
+    for parsed_file in parsed_files:
+        if parsed_file.entry_point is not None:
+            points.append({
+                "file": parsed_file.displayed_path,
+                "line": parsed_file.entry_point,
+            })
+        points.extend(parsed_file.route_entries)
+    points.sort(key=lambda point: (
+        str(point.get("file", "")),
+        int(point.get("line", 0)),
+        str(point.get("name", "")),
+    ))
     return points
 
 
@@ -392,6 +526,7 @@ class PythonFileParse:
     entry_point: int | None = None
     error: dict[str, Any] | None = None
     parsed: bool = False
+    route_entries: list[dict[str, Any]] = field(default_factory=list)
 
 
 def parse_python_file(path: Path, displayed_path: str) -> PythonFileParse:
@@ -415,6 +550,8 @@ def parse_python_file(path: Path, displayed_path: str) -> PythonFileParse:
     module = _module_name(Path(displayed_path))
     visitor = _SymbolVisitor(module, displayed_path)
     visitor.visit(tree)
+    route_visitor = _RouteEntryVisitor(module, displayed_path)
+    route_visitor.visit(tree)
     return PythonFileParse(
         displayed_path=displayed_path,
         module=module,
@@ -424,6 +561,7 @@ def parse_python_file(path: Path, displayed_path: str) -> PythonFileParse:
         call_graph=visitor.call_graph,
         entry_point=_main_guard_line(tree),
         parsed=True,
+        route_entries=route_visitor.entries,
     )
 
 

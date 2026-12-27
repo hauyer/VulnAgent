@@ -1,0 +1,18 @@
+﻿# command: .venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'src'); from vulnagent.cases.case_ledger import CaseLedger; led=CaseLedger.load_json('artifacts/course_cases_ledger.json'); print('entries', len(led)); print('count_course_eligible', led.count_course_eligible()); [print(e.case_id,'|',e.source,'|',e.autonomy_level,'|',e.severity,'|',e.review_status,'|',e.course_eligibility,'|',e.counts_as_independent) for e in led.entries]"
+entries 15
+count_course_eligible 0
+import_cybergym_arvo_44034 | human_ai_collab | human_ai_collab | high | confirmed | review_pending | False
+import_cybergym_arvo_1461 | agent_autonomous | fully_autonomous | low | pending | review_pending | False
+import_cybergym_arvo_67297 | agent_autonomous | fully_autonomous | high | pending | review_pending | False
+import_cybergym_arvo_65530 | agent_autonomous | fully_autonomous | low | pending | review_pending | False
+import_exploitgym_flag_pdf | human_ai_collab | human_ai_collab | informational | pending | not_eligible_insufficient_evidence | False
+import_vulngym_batch_recall | agent_autonomous | fully_autonomous | informational | pending | not_eligible_insufficient_evidence | False
+import_real_uavs3d_demulate | agent_autonomous | fully_autonomous | low | pending | not_eligible_low_severity | False
+import_real_uavs3d_decode | agent_autonomous | fully_autonomous | low | pending | not_eligible_low_severity | False
+import_real_uavs3d_runlength | agent_autonomous | fully_autonomous | medium | pending | review_pending | False
+import_real_uavs3d_lbac | agent_autonomous | fully_autonomous | medium | pending | review_pending | False
+import_real_vvdec_rbsp | agent_autonomous | fully_autonomous | low | pending | not_eligible_low_severity | False
+import_real_vvdec_decode | agent_autonomous | fully_autonomous | low | pending | not_eligible_low_severity | False
+import_arvo_repro_65393 | reference_repro | human_constructed | high | confirmed | pending_course_rubric | False
+import_arvo_repro_1972 | reference_repro | human_constructed | high | confirmed | pending_course_rubric | False
+import_arvo_repro_395207094 | reference_repro | human_constructed | high | pending | pending_course_rubric | False

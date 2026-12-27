@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00415",
+    "report_id": "GHSA-7QHF-V65M-G5F3",
+    "project": "mlflow",
+    "vuln_title": "MLflow FastAPI Jobs端点完全绕过认证鉴权（CWE-306） - __init__.py",
+    "category": "业务逻辑/BL-AUTHZ-MISSING(授权缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "fb393c4cb3dee217a326a60ed9168f466b26694dd1a8f7bfe5a61a61ecd6a67d",
+      "bytes": 192414108
+    },
+    "static_scan": {
+      "n_files": 1046,
+      "top": [
+        {
+          "file": "mlflow/server/auth/__init__.py",
+          "score": 916,
+          "n_sink": 154,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/server/__init__.py",
+          "score": 361,
+          "n_sink": 19,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/server/handlers.py",
+          "score": 343,
+          "n_sink": 18,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/pyfunc/scoring_server/__init__.py",
+          "score": 309,
+          "n_sink": 6,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/pyfunc/__init__.py",
+          "score": 276,
+          "n_sink": 8,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/tracing/distributed/__init__.py",
+          "score": 263,
+          "n_sink": 2,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/utils/databricks_utils.py",
+          "score": 246,
+          "n_sink": 48,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/sagemaker/__init__.py",
+          "score": 234,
+          "n_sink": 0,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

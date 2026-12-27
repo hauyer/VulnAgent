@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00435",
+    "report_id": "GHSA-RG7C-G689-FR3X",
+    "project": "google/adk-python",
+    "vuln_title": "Google ADK (google-adk) Code Injection & Missing Authentication allows unauthenticated RCE - fast_api.py",
+    "category": "代码注入/任意模块导入",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "90ddd148d86e72453c6be491efd5de5fbad498338629766e4e5466e5f30f2a24",
+      "bytes": 11649061
+    },
+    "static_scan": {
+      "n_files": 563,
+      "top": [
+        {
+          "file": "src/google/adk/cli/fast_api.py",
+          "score": 298,
+          "n_sink": 4,
+          "hint_tier": true
+        },
+        {
+          "file": "src/google/adk/cli/adk_web_server.py",
+          "score": 295,
+          "n_sink": 5,
+          "hint_tier": true
+        },
+        {
+          "file": "src/google/adk/plugins/bigquery_agent_analytics_plugin.py",
+          "score": 185,
+          "n_sink": 22,
+          "hint_tier": true
+        },
+        {
+          "file": "contributing/samples/oauth2_client_credentials/oauth2_test_server.py",
+          "score": 132,
+          "n_sink": 6,
+          "hint_tier": true
+        },
+        {
+          "file": "contributing/samples/authn-adk-all-in-one/idp/app.py",
+          "score": 131,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/google/adk/models/interactions_utils.py",
+          "score": 117,
+          "n_sink": 28,
+          "hint_tier": false
+        },
+        {
+          "file": "src/google/adk/models/google_llm.py",
+          "score": 110,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/google/adk/models/lite_llm.py",
+          "score": 105,
+          "n_sink": 8,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

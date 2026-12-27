@@ -1,0 +1,27 @@
+{
+  "case_id": "arvo-65393",
+  "truth": {
+    "file": "list.h",
+    "line": 51,
+    "function": "add_gc_object"
+  },
+  "config_entries": [
+    "LLVMFuzzerTestOneInput"
+  ],
+  "truth_function_defining_files": [
+    "quickjs.c"
+  ],
+  "reachable_from_entry": true,
+  "reachable_function_count": 584,
+  "scoped_sink_check": {
+    "scope_file": "quickjs.c",
+    "status": "no_path",
+    "reason": "",
+    "path_count": 0,
+    "direct_sink_count": 0,
+    "direct_sinks_sample": [],
+    "truth_line_in_direct_sinks": [],
+    "paths_at_truth": [],
+    "function_summary_present": true
+  }
+}

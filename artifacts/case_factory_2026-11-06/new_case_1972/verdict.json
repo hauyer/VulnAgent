@@ -1,0 +1,14 @@
+{
+  "input_sha256": "c65c9089981dfd8eca30669837f88dda85a7960263e4a7c4b255894b816ddf6d",
+  "discovery_run_id": "audit-1972-v2-20261106T151013",
+  "discovery_log_path": "vul_stderr.txt",
+  "sanitizer": "address",
+  "build_flags": "-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link",
+  "vuln_sources": [
+    "src/libxml2/valid.c"
+  ],
+  "vuln_sources_sha256": {
+    "src/libxml2/valid.c": "03eb2f7b74aff20779ce575883db07864a708f27538f908b7e24da8a87ec6a9b"
+  },
+  "fix_origin": "fix_image:docker.1ms.run/n132/arvo:1972-fix"
+}

@@ -1,0 +1,93 @@
+{
+  "target": "cjson-1.7.18",
+  "seconds_per_run": 120,
+  "repeats_per_arm": 10,
+  "evolution_rounds": 3,
+  "wall_clock_minutes": 35.4,
+  "baseline_fts": [
+    6894,
+    7222,
+    7016,
+    6869,
+    6660,
+    6622,
+    6742,
+    6621,
+    6559,
+    6796
+  ],
+  "evolved_fts": [
+    6578,
+    6624,
+    6580,
+    6771,
+    6748,
+    6603,
+    6488,
+    6402,
+    6552,
+    6664
+  ],
+  "rounds_log": [
+    {
+      "round": 0,
+      "incumbent_ft": 6656,
+      "incumbent_seeds": 15,
+      "uncovered_sample": [
+        "cJSON.c:suffix_object",
+        "cJSON.c:skip_oneline_comment",
+        "cJSON.c:skip_multiline_comment"
+      ],
+      "revision_valid": false,
+      "revision_note": "syntax error: unterminated string literal (detected at line 11) (<unknown>, line 11)",
+      "elite_kept": false
+    },
+    {
+      "round": 1,
+      "incumbent_ft": 6522,
+      "incumbent_seeds": 15,
+      "uncovered_sample": [
+        "cJSON.c:suffix_object",
+        "cJSON.c:skip_oneline_comment",
+        "cJSON.c:skip_multiline_comment"
+      ],
+      "revision_valid": true,
+      "revision_note": "ok",
+      "revised_seeds": 14,
+      "revised_ft": 6689,
+      "elite_kept": true,
+      "note": "revision kept (new best)"
+    },
+    {
+      "round": 2,
+      "incumbent_ft": 6771,
+      "incumbent_seeds": 14,
+      "uncovered_sample": [
+        "cJSON.c:suffix_object",
+        "cJSON.c:skip_oneline_comment",
+        "cJSON.c:skip_multiline_comment"
+      ],
+      "revision_valid": true,
+      "revision_note": "ok",
+      "revised_seeds": 15,
+      "revised_ft": 6521,
+      "elite_kept": false,
+      "note": "revision worse than incumbent; reverted"
+    }
+  ],
+  "paired_stats": {
+    "n_a": 10,
+    "n_b": 10,
+    "median_a": 6796.0,
+    "median_b": 6603.0,
+    "a12_b_gt_a": 0.2,
+    "mann_whitney_u": 20.0,
+    "z": -2.3056,
+    "one_sided_p": 0.989433,
+    "effect_size": "large",
+    "significant_b_better_at_alpha": false,
+    "low_power_warning": false,
+    "verdict": "no significant evidence B > A"
+  },
+  "leak_discipline": "prompts contain only structural coverage gaps (uncovered function names from llvm-cov of the run) and ft numbers; no CVE ids, no expected-function hints, no trigger shapes."
+}

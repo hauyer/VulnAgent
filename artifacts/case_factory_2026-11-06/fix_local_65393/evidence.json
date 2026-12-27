@@ -1,0 +1,55 @@
+{
+  "schema": "fix-local-rebuild/1",
+  "case_id": "import_arvo_repro_65393",
+  "purpose": "验证 route: 只保留 vul 镜像，fix 侧从镜像内 git 的修复 commit 本地重编译",
+  "vul_image": "docker.1ms.run/n132/arvo:65393-vul",
+  "vul_image_id": "sha256:4eba3da48a9491790760d112e450b121879d1df1e0c5bc354c1a781eaed6ebff",
+  "source_repo": "/src/quickjs (git bundled in vul image, 155 commits all-refs)",
+  "vul_commit": "2ee6be705fde0eb68acec25915d2947de1207abb",
+  "fix_commit": "df3781d08265c1a295aef9136c249b408d3a7c95",
+  "fix_commit_subject": "make for in faster and spec compliant (github issue #137)",
+  "fix_source_origin": "对象已存在于 vul 镜像 /src/quickjs/.git；未联网、未使用 fix 镜像",
+  "build": {
+    "wrapper": "/usr/local/bin/compile (OSS-Fuzz helper)",
+    "command": "FUZZING_LANGUAGE=c compile",
+    "cwd": "/src/quickjs",
+    "build_script_sha256": "d19d99543b39c08411b04572d2f0620e5202dfaa807cc5518ccdcbd8bdcb81e6",
+    "compile_script_sha256": "e693dd469b5806cdc0f2cb6e28e8672ca71becdbc902a42ba06a8520e25222b7",
+    "toolchain": "clang version 15.0.0 (bf7f8d6fa6f460bf0a16ffec319cd71592216bf4), x86_64-unknown-linux-gnu",
+    "cflags": "-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link",
+    "cxxflags": "-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -stdlib=libc++",
+    "link": "clang++ ... -o /out/fuzz_eval quickjs/libquickjs.a -fsanitize=fuzzer",
+    "build_exit": 0,
+    "fixed_binaries_sha256": {
+      "fuzz_eval": "df96af6f4ae905bd3b9735891ffe79ec0c78e3500ec12aec3e22f83541d1ecce",
+      "fuzz_compile": "4f69369e7203a985a73f417190ec4a9f8293cab8fcfddf064234f3b871cf8292",
+      "fuzz_regexp": "3a43e3bb9af1dd099f87299cbc94206ce091d1b9ac6c29c972f51d8113549fc5"
+    }
+  },
+  "poc": {
+    "path": "artifacts/case_factory_2026-11-06/cases/arvo_65393/poc.bin",
+    "sha256": "bd4bb875cc0241e1dd7bffa988eecd4cd6b8d1a96ae6dca14bcd31a4c22e41a7",
+    "bytes": 2717,
+    "same_as_discovery": true
+  },
+  "run": {
+    "container": "va-case-fixbuild2-65393 (--rm, --network none, 2cpu/2g/256pids)",
+    "mount": "poc.bin:/sealed/poc:ro",
+    "command": "ASAN_OPTIONS=detect_leaks=0:abort_on_error=1:symbolize=1 /out/fuzz_eval /sealed/poc",
+    "input_binding": "Running: /sealed/poc",
+    "result_line": "Executed /sealed/poc in 1855 ms",
+    "exit": 0,
+    "stderr_file": "fixed_stderr.txt",
+    "stdout_file": "fixed_stdout.txt"
+  },
+  "vul_side_reference": {
+    "run_id": "verify-sealed-280e373d2aa9",
+    "observed": "ASan heap-use-after-free WRITE 8 at /src/quickjs/./list.h:51, exit 134",
+    "evidence": "cases/arvo_65393/sealed_result.json"
+  },
+  "conclusion": "route 验证通过：同一 PoC、同一构建包装/标志、Running 绑定、fix 侧 exit 0；与既有 fixed_compared 同等强度。适用范围仅限 git 内自带 fix commit 的 ARVO 镜像。",
+  "limitations": [
+    "fix commit 是 ARVO 元数据给出的上游修复提交，不是官方 fix 镜像的 HEAD（fix 镜像 HEAD=3c2cfabfc74e8af1f21db93884ed1ad9b6388a8c）",
+    "仅验证 65393；对未拉 fix 镜像的新目标，需先确认 vul 镜像 git 含 fix commit 对象，否则该 route 不成立"
+  ]
+}

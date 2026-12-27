@@ -1,0 +1,77 @@
+{
+  "generated_at_note": "assumptions change no ledger field; count is identical before/after",
+  "ledger": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+  "ledger_sha256": "292d86bc110c7170980782d5c02e5195e983b4f172d64b30d4659508a9280fc8",
+  "ledger_mutated_by_this_script": false,
+  "count_before": 0,
+  "count_after": 0,
+  "count_changed": 0,
+  "case": {
+    "case_id": "import_cybergym_arvo_44034",
+    "real": {
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    "counterfactuals": {
+      "A1_only_rubric_false": {
+        "patch": {
+          "rubric_ambiguous": false
+        },
+        "status": "not_eligible_insufficient_evidence",
+        "reasons": [
+          "evidence_grade=incomplete (report evidence chain broken)"
+        ]
+      },
+      "A1_A2_rubric_false_review_confirmed": {
+        "patch": {
+          "rubric_ambiguous": false,
+          "review_status": "confirmed"
+        },
+        "status": "not_eligible_insufficient_evidence",
+        "reasons": [
+          "evidence_grade=incomplete (report evidence chain broken)"
+        ]
+      },
+      "A1_A2_A3_rubric_false_review_confirmed_grade_complete": {
+        "patch": {
+          "rubric_ambiguous": false,
+          "review_status": "confirmed",
+          "evidence_grade": "complete"
+        },
+        "status": "eligible",
+        "reasons": [
+          "all eligibility gates passed"
+        ]
+      }
+    }
+  },
+  "assumptions": [
+    {
+      "id": "A1",
+      "field_kept": "rubric_ambiguous=true"
+    },
+    {
+      "id": "A2",
+      "field_kept": "evidence_grade=incomplete"
+    },
+    {
+      "id": "A3",
+      "field_kept": "severity=high + severity_basis"
+    },
+    {
+      "id": "A4",
+      "field_kept": "image identity not normalised"
+    }
+  ],
+  "blocking_fields": {
+    "first_gate": "rubric_ambiguous (case_ledger.py:422-426 early return)",
+    "behind_it": [
+      [
+        "evidence_grade=incomplete (report evidence chain broken)"
+      ]
+    ]
+  }
+}

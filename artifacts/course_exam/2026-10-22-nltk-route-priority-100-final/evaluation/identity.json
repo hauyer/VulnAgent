@@ -1,0 +1,27 @@
+{
+  "run_id": "20261022T124603-4d620a",
+  "git_head": "1bfbf1d8c1dc3f219ad381f4ee4b1e0b4d00f936",
+  "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+  "code_identity": {
+    "sha256": "c80273635e01d0548f7df2d5b8d69a52d6ec5c722ff2eca3332b1816c9e36d14",
+    "files": {
+      "src/vulnagent/benchmark/course_exam_runner.py": "df9d798136c20f29617803b171bfd98fa88a1fb3787ecf0596ae0737892cbe4b",
+      "src/vulnagent/benchmark/course_vulngym.py": "c57a77b5713815f843725f158a7b468bb4367922fc8503db843ebef3cf4929bf",
+      "src/vulnagent/benchmark/course_vulngym_localize.py": "e1bc0b37500161dba161d0101117d7cf287a5cd2f57be6c1c771fcf04e792f51",
+      "src/vulnagent/benchmark/leak_guard.py": "f2966d602e3f4289d9e830bf183447a7e48fe752a1530fbfe0c1d6c5a3734c7c"
+    }
+  },
+  "evaluation_inputs": {
+    "evaluator": "2939fb1054321584d06a5e77a5b53189d9fc90dbf319189426a9e598aaa0891d",
+    "official_entries": "9ded65a097cceed1bf456fe2182f9f68a11e70e41f109d400ac722fcf4daedae",
+    "evaluation_entries": "704b63d12b48bcdea2e8bdf97fb9fd79cf6ff9eac8afeb12733cd5272ebb7726",
+    "findings": "b78a1a78ca3adeccb1fecda94d621076406f5e3b247944325a7f0bfb42b2abe5",
+    "public_task_input": "580f2daa3e97155cc3e728e69351265539c47623aadc063302a28355a4ab1e7a"
+  },
+  "evaluation_policy": {
+    "line_tolerance": 5,
+    "path": "normalized_exact",
+    "direction": "strict",
+    "line_zero_policy": "skip"
+  }
+}

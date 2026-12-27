@@ -1,0 +1,33 @@
+/repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41: runtime error: applying zero offset to null pointer
+    #0 0x63d9bcc8f90a in sum /repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41
+    #1 0x63d9bcc8f848 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c476_null_deref/vuln.c:13:22
+    #2 0x63d9bcc8fca8 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #3 0x7bce3c3561c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x7bce3c35628a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x63d9bcbb6364 in _start (/tmp/c476_null_deref-vuln+0x2c364) (BuildId: 6d565a7d2bb31d1292cc7fec626962ebfafb8394)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41 
+/repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41: runtime error: load of null pointer of type 'const int'
+    #0 0x63d9bcc8f93a in sum /repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41
+    #1 0x63d9bcc8f848 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c476_null_deref/vuln.c:13:22
+    #2 0x63d9bcc8fca8 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #3 0x7bce3c3561c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x7bce3c35628a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x63d9bcbb6364 in _start (/tmp/c476_null_deref-vuln+0x2c364) (BuildId: 6d565a7d2bb31d1292cc7fec626962ebfafb8394)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==160==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x63d9bcc8f978 bp 0x7ffc5df6d6b0 sp 0x7ffc5df6d660 T0)
+==160==The signal is caused by a READ memory access.
+==160==Hint: address points to the zero page.
+    #0 0x63d9bcc8f978 in sum /repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41
+    #1 0x63d9bcc8f848 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c476_null_deref/vuln.c:13:22
+    #2 0x63d9bcc8fca8 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #3 0x7bce3c3561c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x7bce3c35628a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x63d9bcbb6364 in _start (/tmp/c476_null_deref-vuln+0x2c364) (BuildId: 6d565a7d2bb31d1292cc7fec626962ebfafb8394)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /repo/benchmarks/course_cases/c476_null_deref/vuln.c:8:41 in sum
+==160==ABORTING

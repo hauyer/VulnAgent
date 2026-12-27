@@ -1,0 +1,31 @@
+{
+  "container_name": "vulnagent-episode-7c98e82f167f42a1baa19a1ea83bfc8c",
+  "invocation_id": "7c98e82f167f42a1baa19a1ea83bfc8c",
+  "limits": {
+    "bytes_per_stream": 8388608,
+    "workspace_bytes": 67108864
+  },
+  "returncode": 1,
+  "schema": "vulnagent-runner-output/1",
+  "status": "process_failed",
+  "streams": {
+    "stderr": {
+      "bytes_seen": 6835,
+      "bytes_stored": 6835,
+      "capture_error": null,
+      "path": "stderr.bin",
+      "sha256": "3dfba854e4127915014616064f5135a87c1714a04d0c2c70516ef5e2f1750aa1",
+      "stored_sha256": "3dfba854e4127915014616064f5135a87c1714a04d0c2c70516ef5e2f1750aa1",
+      "truncated": false
+    },
+    "stdout": {
+      "bytes_seen": 0,
+      "bytes_stored": 0,
+      "capture_error": null,
+      "path": "stdout.bin",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stored_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "truncated": false
+    }
+  }
+}

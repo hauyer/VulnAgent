@@ -1,0 +1,11 @@
+server:
+  host: 127.0.0.1
+  port: 8080
+  tls:
+    enabled: true
+    ciphers:
+      - TLS_AES_256_GCM_SHA384
+      - TLS_CHACHA20_POLY1305_SHA256
+  hosts:
+    - a.example.com
+    - b.example.com

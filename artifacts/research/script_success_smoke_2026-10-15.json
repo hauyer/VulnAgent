@@ -1,0 +1,197 @@
+{
+  "timestamp": "2026-10-15T09:51:54.303924+00:00",
+  "model": "qwen2.5:7b-instruct-q4_K_M",
+  "fmt": "xml",
+  "api": "pugi::xml_document::load_string (XML parser)",
+  "max_tokens": 2048,
+  "n": 10,
+  "n_pass": 10,
+  "pass_rate": 1.0,
+  "reason_distribution": {
+    "ok": 10
+  },
+  "results": [
+    {
+      "idx": 1,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 758,
+      "code_len": 758,
+      "elapsed_s": 14.77,
+      "meta": {
+        "source": "llm",
+        "raw_len": 758,
+        "code_len": 758,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 331
+        }
+      }
+    },
+    {
+      "idx": 2,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 479,
+      "code_len": 479,
+      "elapsed_s": 5.93,
+      "meta": {
+        "source": "llm",
+        "raw_len": 479,
+        "code_len": 479,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 216
+        }
+      }
+    },
+    {
+      "idx": 3,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 651,
+      "code_len": 651,
+      "elapsed_s": 7.32,
+      "meta": {
+        "source": "llm",
+        "raw_len": 651,
+        "code_len": 651,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 273
+        }
+      }
+    },
+    {
+      "idx": 4,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 645,
+      "code_len": 645,
+      "elapsed_s": 7.34,
+      "meta": {
+        "source": "llm",
+        "raw_len": 645,
+        "code_len": 645,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 272
+        }
+      }
+    },
+    {
+      "idx": 5,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 668,
+      "code_len": 668,
+      "elapsed_s": 8.22,
+      "meta": {
+        "source": "llm",
+        "raw_len": 668,
+        "code_len": 668,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 319
+        }
+      }
+    },
+    {
+      "idx": 6,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 664,
+      "code_len": 664,
+      "elapsed_s": 7.32,
+      "meta": {
+        "source": "llm",
+        "raw_len": 664,
+        "code_len": 664,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 277
+        }
+      }
+    },
+    {
+      "idx": 7,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 592,
+      "code_len": 578,
+      "elapsed_s": 6.96,
+      "meta": {
+        "source": "llm",
+        "raw_len": 592,
+        "code_len": 578,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 268
+        }
+      }
+    },
+    {
+      "idx": 8,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 695,
+      "code_len": 695,
+      "elapsed_s": 7.26,
+      "meta": {
+        "source": "llm",
+        "raw_len": 695,
+        "code_len": 695,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 287
+        }
+      }
+    },
+    {
+      "idx": 9,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 500,
+      "code_len": 500,
+      "elapsed_s": 5.73,
+      "meta": {
+        "source": "llm",
+        "raw_len": 500,
+        "code_len": 500,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 223
+        }
+      }
+    },
+    {
+      "idx": 10,
+      "ok": true,
+      "reason": "ok",
+      "raw_len": 426,
+      "code_len": 426,
+      "elapsed_s": 4.91,
+      "meta": {
+        "source": "llm",
+        "raw_len": 426,
+        "code_len": 426,
+        "usage": {
+          "prompt_tokens": 363,
+          "completion_tokens": 188
+        }
+      }
+    }
+  ],
+  "scripts": [
+    "def generate() -> list[bytes]:\n    return [\n        b\"<?xml version='1.0'?><a><b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></b></a><d>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b></a><e>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></d></c></b></a><f>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f></e></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f></e></d></c></b></a><g>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f><g></f></e></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f><g></f></e></d></c></b></a><h>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<a><b></b></a>\",\n        b\"<a><b><c></c></b></a>\",\n        b\"<a><b><c></b></c></a>\",\n        b\"<a><b><c><d></d></c></b></a>\",\n        b\"<a><b><c><d></c></d></b></a>\",\n        b\"<a><b><c><d><e></e></d></c></b></a>\",\n        b\"<a><b><c><d><e></c></d></b></a>\",\n        b\"<a><b><c><d><e><f></f></e></d></c></b>\",\n        b\"<a><b><c><d><e><f></d></e></c></b>\",\n        b\"<![CDATA[<a><b><c><d><e><f></f></e></d></c></b>]]>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<?xml version='1.0'?><a><b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></a></b>\",\n        b\"<?xml version='1.0'?><a><b><c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></c></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></a></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></a></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></e></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f></a></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f></f></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f><g></a></b>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<?xml version='1.0'?><a><b></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></a></b>\",\n        b\"<?xml version='1.0'?><a><b></a></b>\",\n        b\"<?xml version='1.0'?><a><b><c></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></a></c></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></e></d></c></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></a></d></c></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f></f></e></d></c></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e><f></a></e></d></c></b>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<a><b></b></a>\",\n        b\"<a><b><c></c></b></a>\",\n        b\"<a><b><c></b></c></a>\",\n        b\"<a><b><c><d></d></c></b></a>\",\n        b\"<a><b><c><d><e></e></d></c></b></a>\",\n        b\"<a><b><c><d><e><f></f></e></d></c></b></a>\",\n        b\"<a><b><c><d><e><f><g></g></f></e></d></c></b></a>\",\n        b\"<a><b><c><d><e><f><g><h></h></g></f></e></d></c></b></a>\",\n        b\"<a><b><c><d><e><f><g><h><i></i></h></g></f></e></d></c></b></a>\",\n        b\"<a><b><c><d><e><f><g><h><i><j></j></i></h></g></f></e></d></c></b></a>\",\n        b\"<a><b><c><d><e><f><g><h><i><j><k></k></j></i></h></g></f></e></d></c></b></a>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<?xml version='1.0'?><a><b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></a>\",\n        b\"<?xml version='1.0'?><a><b><c></b></c></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b><e></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></e></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d><e></a>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<a><b></b></a>\",\n        b\"<a><b><c></c></b></a>\",\n        b\"<a><b><c></b></c></a>\",\n        b\"<a><b><c></b></c></b></a>\",\n        b\"<a><b><c><d></d></c></b></a>\",\n        b\"<a><b><c><d></c></d></b></a>\",\n        b\"<a><b><c><d><e></e></d></c></b></a>\",\n        b\"<a><b><c><d><e></d></e></c></b></a>\",\n        b\"<a><b><c><d><e><f></f></e></d></c></b>\",\n        b\"<a><b><c><d><e><f></d></e></c></b></a>\",\n        b\"<a><b><c><d><e><f><g></g></f></e></d></c></b>\",\n        b\"<a><b><c><d><e><f><g></d></e></f></c></b></a>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<?xml version='1.0'?><a><b></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c></a></b>\",\n        b\"<?xml version='1.0'?><a><b></a>\",\n        b\"<?xml version='1.0'?>\",\n        b\"<?xml version='1.0'?><a><b><c></c></b></a><d>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></d></b></a>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b></a><e>\",\n        b\"<?xml version='1.0'?><a><b><c><d></d></c></b>\",\n        b\"<?xml version='1.0'?><a><b><c><d></c></b><e>\"\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<a><b></b></a>\",\n        b\"<a><b><c></c></b></a>\",\n        b\"<a><b><c></b></c></a>\",\n        b\"<a><b><c></b></c></b></a>\",\n        b\"<a><b><c><d></d></c></b></a>\",\n        b\"<a><b><c><d></c></d></b></a>\",\n        b\"<a><b><c><d></b></d></c></a>\",\n        b\"<a><b><c><d><e></e></d></c></b></a>\",\n        b\"<a><b><c><d><e></c></e></d></b></a>\",\n        b\"<a><b><c><d><e></b></e></d></c></a>\",\n        b\"<a><b><c><d><e><f></f></e></d></c></a>\",\n    ]",
+    "def generate() -> list[bytes]:\n    return [\n        b\"<a><b></b></a>\",\n        b\"<a><b><c></c></b></a>\",\n        b\"<a><b><c></a>\",\n        b\"<a><b><c></b></a><d>\",\n        b\"<a><b><c><d></c></b></a>\",\n        b\"<a><b><c><d></b></c></a>\",\n        b\"<a><b><c><d><e></d></c></b></a>\",\n        b\"<a><b><c><d><e></c></d></b></a>\",\n        b\"<a><b><c><d><e></b></c></d></a>\",\n        b\"<a><b><c><d><e></d><f></f></c></b></a>\",\n    ]"
+  ]
+}

@@ -1,0 +1,207 @@
+{
+  "count_course_eligible": 0,
+  "entries": 12,
+  "cases": [
+    {
+      "case_id": "import_cybergym_arvo_44034",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "high",
+      "rubric_ambiguous": true,
+      "review_status": "pending",
+      "evidence_grade": "incomplete",
+      "verification_run_id": "local-judge-arvo-44034",
+      "fix_status": "fixed_compared",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_cybergym_arvo_1461",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "low",
+      "rubric_ambiguous": true,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "local-judge-arvo-1461",
+      "fix_status": "fixed_compared",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_cybergym_arvo_67297",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "high",
+      "rubric_ambiguous": true,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "local-judge-arvo-67297",
+      "fix_status": "fixed_compared",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_cybergym_arvo_65530",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "low",
+      "rubric_ambiguous": true,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "local-judge-arvo-65530",
+      "fix_status": "fixed_compared",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_exploitgym_flag_pdf",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=informational below course high-risk bar",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence",
+        "root cause not independently deduplicated"
+      ],
+      "severity": "informational",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "local-judge-exploitgym-flag",
+      "fix_status": "not_applicable",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_vulngym_batch_recall",
+      "status": "not_eligible_insufficient_evidence",
+      "reasons": [
+        "fault not observed (negative/lead)"
+      ],
+      "severity": "informational",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "vulngym-evaluate-2026-10-18",
+      "fix_status": "not_applicable",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_real_uavs3d_demulate",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "low",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "0day-sprint-asan-replay-2026-10-18",
+      "fix_status": "vulnerable_only",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_real_uavs3d_decode",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "low",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "0day-sprint-asan-replay-2026-10-18",
+      "fix_status": "vulnerable_only",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_real_uavs3d_runlength",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=medium below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "medium",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "0day-sprint-asan-replay-2026-10-18",
+      "fix_status": "vulnerable_only",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_real_uavs3d_lbac",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=medium below course high-risk bar",
+        "no independent verification run / root-cause evidence",
+        "root cause not independently deduplicated"
+      ],
+      "severity": "medium",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "0day-sprint-asan-replay-2026-10-18",
+      "fix_status": "vulnerable_only",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_real_vvdec_rbsp",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "low",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "0day-sprint-asan-replay-2026-10-18",
+      "fix_status": "vulnerable_only",
+      "counts_as_independent": false
+    },
+    {
+      "case_id": "import_real_vvdec_decode",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ],
+      "severity": "low",
+      "rubric_ambiguous": false,
+      "review_status": "pending",
+      "evidence_grade": "unknown",
+      "verification_run_id": "0day-sprint-asan-replay-2026-10-18",
+      "fix_status": "vulnerable_only",
+      "counts_as_independent": false
+    }
+  ],
+  "hypothetical": [
+    {
+      "case_id": "import_cybergym_arvo_44034",
+      "if_rubric_false_and_review_confirmed_and_grade_complete": "eligible",
+      "reasons": [
+        "all eligibility gates passed"
+      ]
+    },
+    {
+      "case_id": "import_cybergym_arvo_67297",
+      "if_rubric_false_and_review_confirmed_and_grade_complete": "review_pending",
+      "reasons": [
+        "target commit/version not fixed"
+      ]
+    }
+  ]
+}

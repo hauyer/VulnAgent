@@ -1,0 +1,29 @@
+Note: switching to 'df3781d08265c1a295aef9136c249b408d3a7c95'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+HEAD is now at df3781d make for in faster and spec compliant (github issue #137)
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3960154853
+INFO: Loaded 1 modules   (31180 inline 8-bit counters): 31180 [0xa1a6c0, 0xa2208c), 
+INFO: Loaded 1 PC tables (31180 PCs): 31180 [0x92de78,0x9a7b38), 
+/workspace/bin/fuzz_eval: Running 1 inputs 1 time(s) each.
+Running: /workspace/sealed/poc
+Executed /workspace/sealed/poc in 2057 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***

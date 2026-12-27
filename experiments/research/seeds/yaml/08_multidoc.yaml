@@ -1,0 +1,12 @@
+---
+doc: one
+values: [1, 2, 3]
+---
+doc: two
+values:
+  - a
+  - b
+...
+---
+doc: three
+bare: value

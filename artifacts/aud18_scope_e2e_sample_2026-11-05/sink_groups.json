@@ -1,0 +1,2117 @@
+{
+  "run_id": "9c761706c9164f488933",
+  "taint_digest": "95583d410c8ce6b519a04d48ee954db29c5c81dec8a082413ffbe3f37c837b09",
+  "path_count": 53639,
+  "group_count": 117,
+  "groups": [
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4981,
+      "function": "libarchive.archive_read_support_format_7zip.Bcj2_Decode",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 3660,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000211904868a404",
+        "001d46f9eeeab908",
+        "00479b502f2d9a8e"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 5003,
+      "function": "libarchive.archive_read_support_format_7zip.Bcj2_Decode",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 3660,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000e1d47fa0330fe",
+        "00102dcdd18f37a9",
+        "0028209c0f9b456b"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3977,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3476,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00090779dc0cdd53",
+        "00125be82bced6f2",
+        "00258992ecdb1c0b"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1821,
+      "function": "libarchive.archive_read_support_format_7zip.decompress",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000a311f09070d5b",
+        "002f48d617fad59a",
+        "0034c917578339eb"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2078,
+      "function": "libarchive.archive_read_support_format_7zip.decompress",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00026ffcf062aadb",
+        "000a0c8719019625",
+        "00a4a15eacddf93b"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3714,
+      "function": "libarchive.archive_read_support_format_7zip.extract_pack_stream",
+      "sink_name": "memmove",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00431ed9f230f78e",
+        "005fd3d6fa5600b9",
+        "0061198d4fb66b34"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4379,
+      "function": "libarchive.archive_read_support_format_7zip.x86_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000a3e946a90ade7",
+        "000cabae29e462a0",
+        "005eb9b1d47421b9"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4380,
+      "function": "libarchive.archive_read_support_format_7zip.x86_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0003765889fd29df",
+        "001da560277eb4f3",
+        "003c5a97798acf5b"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4381,
+      "function": "libarchive.archive_read_support_format_7zip.x86_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0002c7529af7b470",
+        "002aa78dd3e5cbe9",
+        "00580d4e3c44af3d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4382,
+      "function": "libarchive.archive_read_support_format_7zip.x86_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000b70ab3ed4d097",
+        "000cfc4ecd82bf46",
+        "0014bc330197faef"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4474,
+      "function": "libarchive.archive_read_support_format_7zip.armthumb_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00117077321ae4cb",
+        "0021797db91b56d5",
+        "00f7516e35d9c76f"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4475,
+      "function": "libarchive.archive_read_support_format_7zip.armthumb_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "004521f17cae33d1",
+        "0066470653f9aad5",
+        "00665ff4acaa3bd5"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4476,
+      "function": "libarchive.archive_read_support_format_7zip.armthumb_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "003bb9e517a3b637",
+        "003cbe81f267cf6b",
+        "00429cf2bae385d2"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4477,
+      "function": "libarchive.archive_read_support_format_7zip.armthumb_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0017fc5414f1481b",
+        "00321b8dbbd7850d",
+        "006b566e666c6187"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4637,
+      "function": "libarchive.archive_read_support_format_7zip.powerpc_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000e6771acd710fe",
+        "001a8aaeb4836d05",
+        "0024849e7748a64d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4638,
+      "function": "libarchive.archive_read_support_format_7zip.powerpc_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0045218cdc78c6da",
+        "005a2fb9b89bd80c",
+        "009a3750e6cfdacd"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4639,
+      "function": "libarchive.archive_read_support_format_7zip.powerpc_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0010435fec37877a",
+        "005aa6aa8fdff55b",
+        "0065739d4ddb4df4"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4641,
+      "function": "libarchive.archive_read_support_format_7zip.powerpc_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00205af82d10083a",
+        "003abebbbfa87a1b",
+        "0042044da64dcc36"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4688,
+      "function": "libarchive.archive_read_support_format_7zip.riscv_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000fcc4560edad6a",
+        "0014020a3a36c5e0",
+        "001e2524111d01c1"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4690,
+      "function": "libarchive.archive_read_support_format_7zip.riscv_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "005b0cc7c4400ef5",
+        "005ecd0dd72ef82d",
+        "0062f63a625ff760"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4693,
+      "function": "libarchive.archive_read_support_format_7zip.riscv_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00001d801af0a459",
+        "000a0915e77c99b3",
+        "0037b3ce2c777a7d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4833,
+      "function": "libarchive.archive_read_support_format_7zip.ia64_Convert",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0015cfe919c461ee",
+        "0021131fbaf60975",
+        "0024acbe2a679e88"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4870,
+      "function": "libarchive.archive_read_support_format_7zip.delta_Decode",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0018f7121865a3dc",
+        "003a47002995c776",
+        "00514b5a96230cac"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4872,
+      "function": "libarchive.archive_read_support_format_7zip.delta_Decode",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 1830,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00096dc8943877da",
+        "0015ca30db5f1b40",
+        "005f1ddc12240898"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1821,
+      "function": "libarchive.archive_read_support_format_7zip.decompress",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 1814,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "000a311f09070d5b",
+        "002f48d617fad59a",
+        "0034c917578339eb"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4081,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0341fb6132edaf1f",
+        "0365867e2ff78078",
+        "038b7a981059434e"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4082,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00561631794ffc7f",
+        "0064cf28187ee9c0",
+        "009c7f7148b962ea"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4083,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0060e94e90336a63",
+        "01567f57bce653f0",
+        "01add04f9d3423db"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4084,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0172fedd7b4a695c",
+        "02337f6ad92ed12a",
+        "03ec83674107d04a"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4178,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "malloc",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00f93edbe9fa5acc",
+        "01161e277987166c",
+        "01fd8e18a94fb81f"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4178,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "011b93c9e7692792",
+        "02d609bc0dc57bd1",
+        "03d844f28fcc8692"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4200,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00e9f7c377c8bc82",
+        "025f1a5df1ac6fc1",
+        "0377a725078c3ba9"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4201,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "03360d985247b2da",
+        "05b50b1fcb6e61ac",
+        "061e07a57e8b0c9d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4209,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00bfcd2c14680bfd",
+        "01b8b462748e6a3e",
+        "060b3086d949690d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4210,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "007692c9a18bbab8",
+        "00b75725fe05dfbc",
+        "01fb54e31888ae32"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4211,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "08de85fffc7c37be",
+        "0dd6eecc5f22b309",
+        "107e72cc6e0a0a6f"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 4218,
+      "function": "libarchive.archive_read_support_format_7zip.setup_decode_folder",
+      "sink_name": "malloc",
+      "tier": "write",
+      "path_count": 158,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_data_skip",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "00a2336192b97b1d",
+        "0225b146dabc4763",
+        "06c4868d8577ccec"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3672,
+      "function": "libarchive.archive_read_support_format_7zip.extract_pack_stream",
+      "sink_name": "malloc",
+      "tier": "write",
+      "path_count": 40,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0e2be662084c4b9a",
+        "13899c013d4f3f60",
+        "162e83f7058051d2"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3701,
+      "function": "libarchive.archive_read_support_format_7zip.extract_pack_stream",
+      "sink_name": "realloc",
+      "tier": "write",
+      "path_count": 40,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0c0beb3017022b12",
+        "1941c7c15ec334e5",
+        "1a5357b753f20032"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 1321,
+      "function": "libarchive.archive_read_support_format_rar5.parse_file_extra_hash",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 36,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0124f75ccf7faebe",
+        "01fd4843b8ccc2d6",
+        "02548d270478c150"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 1560,
+      "function": "libarchive.archive_read_support_format_rar5.parse_file_extra_redir",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 36,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0be98a24ea657010",
+        "0eea912a09690d55",
+        "12cafb31e761ec0b"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 1639,
+      "function": "libarchive.archive_read_support_format_rar5.parse_file_extra_owner",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 36,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0a8fedbff69e8f51",
+        "0d0089c9ccab630d",
+        "133e12adb1a160c5"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 1670,
+      "function": "libarchive.archive_read_support_format_rar5.parse_file_extra_owner",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 36,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "050408722246ed6d",
+        "054f6b8e39124edb",
+        "10aee758e59bbf6c"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2014,
+      "function": "libarchive.archive_read_support_format_rar5.process_head_file",
+      "sink_name": "realloc",
+      "tier": "write",
+      "path_count": 36,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "043651ff75aa4726",
+        "04a640cdb96af435",
+        "05802f6ddcd7112f"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2115,
+      "function": "libarchive.archive_read_support_format_rar5.process_head_file",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 36,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "089cefe3f7108431",
+        "0afbf6513cb79ded",
+        "0e128aa102171de1"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2814,
+      "function": "libarchive.archive_read_support_format_rar5.create_decode_tables",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 20,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "1e07b0b2833de5fb",
+        "294b8ac40a19cfee",
+        "33456a2d90b82a36"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2828,
+      "function": "libarchive.archive_read_support_format_rar5.create_decode_tables",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 20,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "19621bc23feddbbc",
+        "2fc4d8e151f2f3b2",
+        "35a5a7f56d260545"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2834,
+      "function": "libarchive.archive_read_support_format_rar5.create_decode_tables",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 20,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "052a12b3a47cf5c2",
+        "078d747aaa8517d4",
+        "12cf791b7f3cc27e"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2857,
+      "function": "libarchive.archive_read_support_format_rar5.create_decode_tables",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 20,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "03748fd118a6fb67",
+        "05c00b537f763e6c",
+        "092d8b1d32138f42"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_filter_xz.c",
+      "line": 480,
+      "function": "libarchive.archive_read_support_filter_xz.xz_lzma_bidder_init",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 16,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_filter_xz.xz_bidder_init"
+      ],
+      "sample_path_ids": [
+        "0272739460a31c31",
+        "0272739460a31c31",
+        "18f9a52385869ccc"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 539,
+      "function": "libarchive.archive_read_support_format_rar5.circular_memcpy",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 16,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0537e391a98cdbc2",
+        "1475995b0703edb3",
+        "1a975f2996b260c1"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 540,
+      "function": "libarchive.archive_read_support_format_rar5.circular_memcpy",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 16,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0d7d1e8601f43830",
+        "124c003e1b2bc781",
+        "17c18266f42a328c"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 540,
+      "function": "libarchive.archive_read_support_format_rar5.circular_memcpy",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 16,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "140466f3949f2212",
+        "14ce4d1b0b57365c",
+        "2ac2004d2598b877"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 542,
+      "function": "libarchive.archive_read_support_format_rar5.circular_memcpy",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 16,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "1f0d52ee6c3fa820",
+        "3d1f4de55294bf0a",
+        "5aceb3ed3ff50c38"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 3313,
+      "function": "libarchive.archive_read_support_format_rar5.copy_string",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 12,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0cf9b29b7823aed8",
+        "2082a3b2845b6589",
+        "226c0e055de9685a"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2225,
+      "function": "libarchive.archive_read_support_format_7zip.read_Bools",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 11,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "07fa215c6231428d",
+        "08f812b23d409236",
+        "3715e234b57abfcd"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2263,
+      "function": "libarchive.archive_read_support_format_7zip.read_Digests",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 10,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "12b268ffd630a8c1",
+        "1e10f1c4046e2864",
+        "5b6020ecdb4f064d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2248,
+      "function": "libarchive.archive_read_support_format_7zip.read_Digests",
+      "sink_name": "malloc",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "2bdad3fe2dd3f997",
+        "7fad53946ff93cee",
+        "84130ee8d5a65bd4"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 503,
+      "function": "libarchive.archive_read_support_format_rar5.cdeque_free",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.archive_read_support_format_rar5",
+        "libarchive.archive_read_support_format_rar5.rar5_cleanup"
+      ],
+      "sample_path_ids": [
+        "16d5bd84d0bc6baf",
+        "1cbcd37167c5c4c5",
+        "24a7a79eac30efb7"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 539,
+      "function": "libarchive.archive_read_support_format_rar5.circular_memcpy",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "06c9e9bddcac6210",
+        "076cf3c0f6579b45",
+        "0db0595c2d48ac76"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 542,
+      "function": "libarchive.archive_read_support_format_rar5.circular_memcpy",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "76fd030b46922f69",
+        "ab47624565071b94",
+        "af4b7599f6e41c18"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 683,
+      "function": "libarchive.archive_read_support_format_rar5.run_filter",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0540530691557514",
+        "0540530691557514",
+        "2645f79a6ed52fa7"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2730,
+      "function": "libarchive.archive_read_support_format_rar5.init_unpack",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "1182b78d4cc1cc76",
+        "2114c0d109739735",
+        "45d76cf413b39e3a"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 3704,
+      "function": "libarchive.archive_read_support_format_rar5.merge_block",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 8,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "05e6e0a24dfd4ec7",
+        "0b95ba120b9fb7a1",
+        "6599b127678b6a16"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2270,
+      "function": "libarchive.archive_read_support_format_7zip.read_Digests",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 6,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "455b69c40339fb75",
+        "8d89fa18cc1a182b",
+        "9116fd48a33358ba"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2335,
+      "function": "libarchive.archive_read_support_format_7zip.read_PackInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "be780f409a363cd1",
+        "de6b7b2f8ea01f0a",
+        "e1d272aff2cab26c"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2337,
+      "function": "libarchive.archive_read_support_format_7zip.read_PackInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "293b8d678df6c929",
+        "a0bf09a16a7581f8",
+        "e54d69867e71c96f"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2394,
+      "function": "libarchive.archive_read_support_format_7zip.read_Folder",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "080810166461faf1",
+        "9ac0a3e92dc04300",
+        "b17f5799ecfe2597"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2446,
+      "function": "libarchive.archive_read_support_format_7zip.read_Folder",
+      "sink_name": "malloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "55506b5710fe87e6",
+        "7924d610979bb48a",
+        "bfb60d18e4d9ff9f"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2449,
+      "function": "libarchive.archive_read_support_format_7zip.read_Folder",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "7320389ea07bdc0c",
+        "763b0a5f08f9b4b8",
+        "815549e364453a59"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2469,
+      "function": "libarchive.archive_read_support_format_7zip.read_Folder",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "3ea085e4c60a7c37",
+        "e8905961d18b8ffa",
+        "ee45418e8c4b49d8"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2558,
+      "function": "libarchive.archive_read_support_format_7zip.read_CodersInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "20c61e33e1dc8d78",
+        "2e4a96c86b877dc8",
+        "2f4e26f98fdde216"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2591,
+      "function": "libarchive.archive_read_support_format_7zip.read_CodersInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "302b186af98a9b3a",
+        "462e8dbbb60bc6aa",
+        "615f85eb5ae5f65e"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2703,
+      "function": "libarchive.archive_read_support_format_7zip.read_SubStreamsInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0d633a775c487a87",
+        "89ef87b3efc00741",
+        "d13751bdbba33fcc"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2705,
+      "function": "libarchive.archive_read_support_format_7zip.read_SubStreamsInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "083176bfda4cb680",
+        "4cdf67ab0ddf8050",
+        "4f9b991de834dab0"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2707,
+      "function": "libarchive.archive_read_support_format_7zip.read_SubStreamsInfo",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "2790982f827458ae",
+        "3867163b99f6b35a",
+        "4577fd5aa28ad7f6"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2826,
+      "function": "libarchive.archive_read_support_format_7zip.read_StreamsInfo",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "08a477b21df166d1",
+        "5b549a5fedd32744",
+        "caf699d2fb5ce898"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 592,
+      "function": "libarchive.archive_read_support_format_rar5.run_delta_filter",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "03fed463713daf74",
+        "3555f70757be454c",
+        "477feb43114f647d"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 843,
+      "function": "libarchive.archive_read_support_format_rar5.dist_cache_push",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "696ad37f99a4cc9d",
+        "76f147920c7e7215",
+        "832e3de39d6159d6"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 844,
+      "function": "libarchive.archive_read_support_format_rar5.dist_cache_push",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "4e48e429946c4b98",
+        "5123a0e45d82456a",
+        "6ea6eefa3c0f437a"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 845,
+      "function": "libarchive.archive_read_support_format_rar5.dist_cache_push",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "02ffa6eb5e6b01ec",
+        "3f7e637d57c945e4",
+        "51ff05834f217eac"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 846,
+      "function": "libarchive.archive_read_support_format_rar5.dist_cache_push",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "3217a434a28ab42a",
+        "9ca4819bb0808e25",
+        "a82d8a70a7aa4039"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 854,
+      "function": "libarchive.archive_read_support_format_rar5.dist_cache_touch",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "1ca3471edcc36f0a",
+        "288841a099f8c773",
+        "3459aa40aa1b36b5"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 856,
+      "function": "libarchive.archive_read_support_format_rar5.dist_cache_touch",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "004d8662b0dfad67",
+        "41f53f1f7a98f73d",
+        "5d7c6bd06c728e78"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2729,
+      "function": "libarchive.archive_read_support_format_rar5.init_unpack",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "0787cc5ca5bbf934",
+        "4dc572e706053915",
+        "6a15cf337406e60a"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2736,
+      "function": "libarchive.archive_read_support_format_rar5.init_unpack",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "bd02056d784e32d9",
+        "dc00a0e2d759611d",
+        "dc3c25f1861f0a74"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2739,
+      "function": "libarchive.archive_read_support_format_rar5.init_unpack",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "57aeece209c5b8f3",
+        "a3e924811ddf6b4a",
+        "a8fc8a8cb8f986d3"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 2964,
+      "function": "libarchive.archive_read_support_format_rar5.parse_tables",
+      "sink_name": "array_index_write",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "2c3d9519ff17e52d",
+        "3006bee7fadc0242",
+        "5d719ff57ba56fff"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 3087,
+      "function": "libarchive.archive_read_support_format_rar5.parse_block_header",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "1fc9a39e64b1a54a",
+        "2111393b49c6abfd",
+        "3b3bce59966ad8c7"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 3087,
+      "function": "libarchive.archive_read_support_format_rar5.parse_block_header",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "918babab14065bcb",
+        "96964332b9a723c7",
+        "e7411f326ffbcbe7"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 3764,
+      "function": "libarchive.archive_read_support_format_rar5.merge_block",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 4,
+      "source_symbol_count": 3,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_read_data",
+        "libarchive.archive_read_support_format_rar5.rar5_read_data_skip",
+        "libarchive.archive_read_support_format_rar5.rar5_read_header"
+      ],
+      "sample_path_ids": [
+        "6ce31795748c566d",
+        "941076dca022441d",
+        "ad4985b174bb5048"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2234,
+      "function": "libarchive.archive_read_support_format_7zip.free_Digest",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "1e460c38e3e8a140",
+        "8818c9a54eb5f2e8",
+        "9275d30ac6b391c9"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2280,
+      "function": "libarchive.archive_read_support_format_7zip.free_PackInfo",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "bb3c1bf38a131d5c",
+        "bdae5653893d64f9",
+        "d900023206d58c2e"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2366,
+      "function": "libarchive.archive_read_support_format_7zip.free_Folder",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0d6e0c605c9c3398",
+        "5efebdc8294890e6",
+        "f42e19e805a34aaf"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2368,
+      "function": "libarchive.archive_read_support_format_7zip.free_Folder",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "1ac5bce4a6017a3b",
+        "82b3a3bb4b0c6f41",
+        "cf3ca751c878b455"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2370,
+      "function": "libarchive.archive_read_support_format_7zip.free_Folder",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "391287359b414433",
+        "722c2c12e248c3df",
+        "b95eebf293ea2be1"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2651,
+      "function": "libarchive.archive_read_support_format_7zip.free_SubStreamsInfo",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "3ade7dfa3267b452",
+        "a5d96b078ed42563",
+        "f6d5d2e6340bb260"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2652,
+      "function": "libarchive.archive_read_support_format_7zip.free_SubStreamsInfo",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 3,
+      "source_symbol_count": 2,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "5a78de47f8178486",
+        "73bbc3b67fb3f5ad",
+        "c1f78069fbd8b8ea"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_filter_xz.c",
+      "line": 474,
+      "function": "libarchive.archive_read_support_filter_xz.xz_lzma_bidder_init",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_filter_xz.xz_bidder_init"
+      ],
+      "sample_path_ids": [
+        "a6d9824d96bb2b40",
+        "a6d9824d96bb2b40"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1073,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header",
+      "sink_name": "realloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "461a9acbd04e6b86",
+        "6575b56dcbd44866"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 2982,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "8588bb6082283d9d",
+        "fa5a4b1206696c25"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3010,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "0fbf87f99e7ca7ed",
+        "373bce3c6089b870"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3032,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "475590c3e1d2eece",
+        "724dbfb4bf245f42"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3048,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "4ca1100441d18647",
+        "ab7f9ed6f3e45d07"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3095,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "memcpy",
+      "tier": "read",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "244421662ee605a6",
+        "4e708e6009a495bc"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3132,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 2,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "49ef06b10886b50a",
+        "7aea823fe58c4bdf"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 492,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_support_format_7zip",
+      "sink_name": "calloc",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_support_format_7zip"
+      ],
+      "sample_path_ids": [
+        "b6a0f3df51273111"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1215,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup"
+      ],
+      "sample_path_ids": [
+        "21575f33854eb163"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1216,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup"
+      ],
+      "sample_path_ids": [
+        "5a49fabcc1fe9bfa"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1218,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup"
+      ],
+      "sample_path_ids": [
+        "b3692d9d434d2ecf"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1219,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup"
+      ],
+      "sample_path_ids": [
+        "2d486f69771421d1"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1220,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup"
+      ],
+      "sample_path_ids": [
+        "7a6b320614548b76"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 1221,
+      "function": "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_cleanup"
+      ],
+      "sample_path_ids": [
+        "2af14c7c8b6f3a04"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_7zip.c",
+      "line": 3095,
+      "function": "libarchive.archive_read_support_format_7zip.read_Header",
+      "sink_name": "memcpy",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_7zip.archive_read_format_7zip_read_header"
+      ],
+      "sample_path_ids": [
+        "84b7d026394d8313"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 4597,
+      "function": "libarchive.archive_read_support_format_rar5.rar5_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_cleanup"
+      ],
+      "sample_path_ids": [
+        "12d3fa9d305ae405"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 4598,
+      "function": "libarchive.archive_read_support_format_rar5.rar5_cleanup",
+      "sink_name": "free",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.rar5_cleanup"
+      ],
+      "sample_path_ids": [
+        "2b4f87b3392c0556"
+      ]
+    },
+    {
+      "file": "libarchive/archive_read_support_format_rar5.c",
+      "line": 4658,
+      "function": "libarchive.archive_read_support_format_rar5.archive_read_support_format_rar5",
+      "sink_name": "malloc",
+      "tier": "write",
+      "path_count": 1,
+      "source_symbol_count": 1,
+      "source_symbols": [
+        "libarchive.archive_read_support_format_rar5.archive_read_support_format_rar5"
+      ],
+      "sample_path_ids": [
+        "1d7009f400516e33"
+      ]
+    }
+  ]
+}

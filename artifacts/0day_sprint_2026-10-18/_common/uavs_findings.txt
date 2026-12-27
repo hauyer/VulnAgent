@@ -1,0 +1,30 @@
+/tmp/p.sh: 3: cd: can't cd to /tmp/up
+== uavs3/uavs3d clone --depth1 ==
+Cloning into 'uavs3d'...
+HEAD=0e20d2c291853f196c68922a264bcd8471d75b68
+DATE=2025-12-13 15:23:04 +0800
+MSG=Update CMakeLists.txt
+--- bitstream.c demulate loop (expect: guard i+1<len but AV_RN32A reads 4) ---
+234:    for (i = 0; i + 1 < length; i += 5) {
+263:    for (i = 0; i + 1 < len; i += 5) {
+264:        if (!((~AV_RN32A(start + i) & (AV_RN32A(start + i) - 0x01000101U)) & 0x80008080U)) {
+275:    if (i + 1 >= len) {
+--- uavs3d.c cur[3] / bs_len guard ---
+572:    core->bs.end = frm->bs_buf + frm->bs_length;
+632:            lbac_init(lbac, bs->cur, end);
+633:            bs->cur = next;
+732:            while (dec_bs_next(bs, 24) != 0x1 && bs->cur <= bs->end) {
+801:    if (frm->bs_buf_size < bs->end - bs->cur + 1) {
+803:        frm->bs_buf_size = COM_MAX((int)(bs->end - bs->cur + 1) * 2, 1024);
+807:    frm->bs_length = (int)(bs->end - bs->cur + 1);
+808:    memcpy(frm->bs_buf, bs->cur, frm->bs_length);
+809:    frm->bs_buf[frm->bs_length] = 0xFF;
+885:    dec_bs_init(bs, frm_io->bs, frm_io->bs_len);
+887:    if (bs->cur[3] == 0xB0) {
+891:        bs->end = dec_bs_demulate(bs->cur + 3, bs->end);
+918:    else if (bs->cur[3] == 0xB1) {
+922:    else if (bs->cur[3] == 0xB3 || bs->cur[3] == 0xB6) {
+931:        bs->end = dec_bs_demulate(bs->cur + 3, bs->end);
+944:    } else if (bs->cur[3] >= 0x00 && bs->cur[3] <= 0x8E) {
+949:        if (frm_io->bs_len <= 0) {
+DONE

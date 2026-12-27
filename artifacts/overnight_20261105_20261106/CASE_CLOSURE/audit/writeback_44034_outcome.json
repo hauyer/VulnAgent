@@ -1,0 +1,15 @@
+{
+  "applied": false,
+  "code": "not_confirmed",
+  "detail": "writeback requires CONFIRMED + independent replay + reproduced fault + supported root cause + validated fix + evidence ids; status=uncertain, record={'fault_reproduced': True, 'root_cause_supported': True, 'fix_validated': None}",
+  "case_id": "import_cybergym_arvo_44034",
+  "verification_run_id": "verify-sealed-0d7def739df7",
+  "eligibility_status": "pending_course_rubric",
+  "eligibility_reasons": [
+    "rubric_ambiguous=True",
+    "no independent verification run / root-cause evidence"
+  ],
+  "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+  "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json.audit.jsonl",
+  "audited": false
+}

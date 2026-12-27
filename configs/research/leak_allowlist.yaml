@@ -1,0 +1,6 @@
+# LeakGuard allowlist: CVE ids that are EXPLICITLY allowed in the run-side
+# tree. Used only for practice targets whose known answers may legitimately
+# appear in run-side docs/code (e.g. the M2-7 tinyxml2 practice run was a
+# historical-CVE reproduction; its ids live in the answer-holder script,
+# which is excluded anyway). Keep this list minimal.
+[]

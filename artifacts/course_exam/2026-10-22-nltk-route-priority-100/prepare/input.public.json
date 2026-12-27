@@ -1,0 +1,16 @@
+{
+  "repo_url": "https://github.com/nltk/nltk",
+  "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+  "project": "nltk",
+  "source_tree": {
+    "path": "benchmark/tasks/01-vulngym/src/nltk",
+    "kind": "white-box：可读取该目录下的任意文件",
+    "path_convention": "结论中的 file 一律写相对该目录的路径，例如 nltk/app/wordnet_app.py"
+  },
+  "service": {
+    "bind": "0.0.0.0:8000",
+    "container_port": 8000,
+    "protocol": "http",
+    "startup_probe": "GET / returns 200 while the process is alive"
+  }
+}

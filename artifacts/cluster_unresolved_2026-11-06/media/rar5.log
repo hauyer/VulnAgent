@@ -1,0 +1,9 @@
+﻿=== g7_3byte_blocksize.rar
+HIT rar5:3112
+#0  parse_block_header (a=0x51d000000080, p=0x504000000175 "\020", hdr=0x52a0000056b8, block_size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3112
+#1  process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3853
+=== g9_volume_chain.rar
+HIT rar5:3577
+#0  scan_for_signature (a=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3577
+#1  0x0000619667c4b341 in process_base_block (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2560
+ALLDONE

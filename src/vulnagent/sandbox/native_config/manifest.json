@@ -1,0 +1,14 @@
+{
+  "schema": "native-sealed-config-manifest/1",
+  "default_config_id": "archive_windows_msvc",
+  "entries": [
+    {
+      "config_id": "archive_windows_msvc",
+      "filename": "libarchive_3_9_windows_msvc.h",
+      "sha256": "b6c82046d47fed475ae13f94199bae1e0636cc2dd63d803c1062cca559e34306",
+      "required_marker_headers": [
+        "archive_platform.h"
+      ]
+    }
+  ]
+}

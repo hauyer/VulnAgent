@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00464",
+    "report_id": "GHSA-Q2HG-643C-GW8H",
+    "project": "Apache Airflow",
+    "vuln_title": "Apache Airflow example_xcom DAG XCom值命令注入漏洞 (CVE-2025-54550)",
+    "category": "代码注入/OS命令注入（Shell注入）",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "d7b75ed33df3640a842fba61c16054754f6b6e3353b25ace54ef6db9242381d8",
+      "bytes": 67734138
+    },
+    "static_scan": {
+      "n_files": 1981,
+      "top": [
+        {
+          "file": "go-sdk/pkg/api/client.gen.go",
+          "score": 275,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "providers/google/src/airflow/providers/google/cloud/operators/dataplex.py",
+          "score": 167,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py",
+          "score": 146,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "providers/fab/src/airflow/providers/fab/auth_manager/security_manager/override.py",
+          "score": 124,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/google/src/airflow/providers/google/cloud/hooks/dataproc.py",
+          "score": 124,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/ui/openapi-gen/queries/queries.ts",
+          "score": 123,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/ui/openapi-gen/requests/services.gen.ts",
+          "score": 123,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "go-sdk/internal/protov1/plugin.pb.go",
+          "score": 123,
+          "n_sink": 0,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

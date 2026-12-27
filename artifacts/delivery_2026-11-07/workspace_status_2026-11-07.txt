@@ -1,0 +1,5 @@
+﻿# command: git status --porcelain
+# total=1265
+# modified=6
+# untracked=1259
+# head=1414d5e

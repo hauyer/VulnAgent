@@ -1,0 +1,159 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00120",
+    "report_id": "GHSA-7PPG-37FH-VCR6",
+    "project": "milvus",
+    "vuln_title": "Milvus 9091 端口未授权访问：REST API 及 /expr 调试端点缺失认证（CVE-2026-26190） - service.go",
+    "category": "业务逻辑/BL-AUTHZ-MISSING(授权缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "3b301509b784f1c6a3c639c2303f28bf4321f650f3b2cd2a38eab4a413897e1d",
+      "bytes": 30325435
+    },
+    "static_scan": {
+      "n_files": 242,
+      "top": [
+        {
+          "file": "internal/distributed/proxy/httpserver/handler_v2.go",
+          "score": 443,
+          "n_sink": 106,
+          "hint_tier": true
+        },
+        {
+          "file": "internal/distributed/proxy/service.go",
+          "score": 287,
+          "n_sink": 12,
+          "hint_tier": true
+        },
+        {
+          "file": "pkg/proto/datapb/data_coord_grpc.pb.go",
+          "score": 234,
+          "n_sink": 76,
+          "hint_tier": false
+        },
+        {
+          "file": "pkg/proto/querypb/query_coord_grpc.pb.go",
+          "score": 222,
+          "n_sink": 72,
+          "hint_tier": false
+        },
+        {
+          "file": "internal/distributed/proxy/httpserver/handler.go",
+          "score": 221,
+          "n_sink": 48,
+          "hint_tier": true
+        },
+        {
+          "file": "pkg/proto/rootcoordpb/root_coord_grpc.pb.go",
+          "score": 204,
+          "n_sink": 66,
+          "hint_tier": false
+        },
+        {
+          "file": "internal/distributed/datanode/service.go",
+          "score": 180,
+          "n_sink": 3,
+          "hint_tier": true
+        },
+        {
+          "file": "internal/distributed/mixcoord/service.go",
+          "score": 180,
+          "n_sink": 3,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": "a251afb92fd9d8efbd4e09fcbe4fd6146a9f6e586706e58bea7252fbf4400ce8",
+      "picks": {
+        "entry_point": [
+          {
+            "file": "internal/distributed/proxy/httpserver/handler_v2.go",
+            "line": 177
+          },
+          {
+            "file": "internal/distributed/proxy/service.go",
+            "line": 200
+          },
+          {
+            "file": "internal/distributed/proxy/service.go",
+            "line": 155
+          },
+          {
+            "file": "internal/distributed/proxy/service.go",
+            "line": 127
+          }
+        ],
+        "critical_operation": [
+          {
+            "file": "internal/distributed/proxy/service.go",
+            "line": 191
+          },
+          {
+            "file": "internal/distributed/proxy/service.go",
+            "line": 192
+          },
+          {
+            "file": "internal/distributed/proxy/service.go",
+            "line": 197
+          },
+          {
+            "file": "internal/distributed/proxy/httpserver/handler_v2.go",
+            "line": 176
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 2983,
+        "completion_tokens": 10326,
+        "total_tokens": 13309,
+        "cached_prompt_tokens": 2944,
+        "cost": null,
+        "currency": null,
+        "cost_is_estimate": false
+      },
+      "error": null
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 2467,
+      "duplicate_candidates_removed": 43,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 2367,
+      "origin_counts_before_cap": {
+        "crossfile": 359,
+        "funccluster": 529,
+        "llm": 16,
+        "samefile": 1563
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 28,
+        "funccluster": 28,
+        "llm": 16,
+        "samefile": 28
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 100,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 200,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": true,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 28,
+        "funccluster": 28,
+        "llm": 16,
+        "samefile": 28,
+        "static_cross": 100
+      },
+      "n_findings": 200
+    }
+  }
+]

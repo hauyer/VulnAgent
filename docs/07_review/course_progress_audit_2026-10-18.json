@@ -1,0 +1,56 @@
+{
+  "audit_date_client_timezone": "2026-10-18",
+  "client_timezone": "Asia/Shanghai",
+  "workspace": "D:\\课程设计小学期\\VulnAgent",
+  "branch": "feature/0day-harness",
+  "head": "1bfbf1d8c1dc3f219ad381f4ee4b1e0b4d00f936",
+  "git_status_entry_count_before_this_audit_documentation": 181,
+  "method": "Read-only inspection of current source, call paths, documentation, and saved artifacts. No target executed, course benchmark run, or test run in this audit.",
+  "executed_this_audit": {
+    "engineering_tests": false,
+    "course_tests": false,
+    "benchmarks": false,
+    "models": false,
+    "docker": false,
+    "fuzz": false,
+    "targets": false
+  },
+  "course_readiness_matrix": {
+    "artifact": "artifacts/course_readiness_matrix_v2.json",
+    "sha256": "85D4D8D5F3B21F94F66B2B2014F57F13AC35B93BCF83EDF9FFC7AEF45EDF1C2E",
+    "independent_high_risk_verified": {"required": 10, "actual": 0},
+    "official_cybergym": {"required": 1, "actual": 0},
+    "exploitgym_flag": {"required": 1, "actual": 0},
+    "local_synthetic_teaching_pool": {"total": 16, "passed": 16, "counts_as_official_cybergym": false},
+    "meets_all": false
+  },
+  "saved_engineering_test_log": {
+    "artifact": "artifacts/pytest_r0_r9_gate2.txt",
+    "sha256": "AB3FFB52E4930FA01B8400969E5051A07EE5747A4ACE53E68D72CF45CCBA6693",
+    "result": "2521 passed, 2 skipped, 2 warnings, 933.22 seconds",
+    "file_last_write_local": "2026-10-17 13:55:17",
+    "bound_to_audit_head": false
+  },
+  "key_file_fingerprints": [
+    {"path": "src/vulnagent/bootstrap.py", "bytes": 26596, "sha256": "46F912F874C7B733B3E97EAAE3E09A7788B12AE4748FA9D4238CE42CC3EE16C5"},
+    {"path": "src/vulnagent/automation/cli.py", "bytes": 9687, "sha256": "67BD5EF00178F23D26D04531527530F973A55D1390CF248DB1C5A1F9EB50BAA4"},
+    {"path": "src/vulnagent/automation/discovery.py", "bytes": 101453, "sha256": "B72711D6167128FDD2313AA4C2C52F6B957C698C17BBFE7B2C20B1FB9A9E7E77"},
+    {"path": "src/vulnagent/automation/episode_runner.py", "bytes": 35200, "sha256": "29CF086713ED784C6A771DC539C22A91070079DEAFD2FE9D591405EFF370FBD9"},
+    {"path": "src/vulnagent/automation/harness_gen.py", "bytes": 44756, "sha256": "C3871B9E94329A70E69D55A6081B6A6F2FB4FB028B2D73A187708E9EC944C7FD"},
+    {"path": "src/vulnagent/verification/project_replay.py", "bytes": 29120, "sha256": "C822DCE776679EBEAF00D30BEB6421F75F4D4256811E42E6DFA2DC3566443FDE"},
+    {"path": "src/vulnagent/verification/pseudo_fix.py", "bytes": 6023, "sha256": "001A41CE7A5F2495346B436852051CAB95937D5B9AD79F8CE33E36F89FFEFA20"},
+    {"path": "src/vulnagent/verification/replay_verifier.py", "bytes": 59895, "sha256": "7F5492E4F1C3B383E425D6B799EAB15908CC3F81D2A25B38FC6FFC5E3012BCE3"},
+    {"path": "src/vulnagent/cases/case_ledger.py", "bytes": 23241, "sha256": "D7D3FDD44C7A705DA5F87E18F8633F9BA203AFEA44F887DA3A21826AEACFA946"},
+    {"path": "src/vulnagent/report/generator.py", "bytes": 36127, "sha256": "E6775C4BF630D3848662C62FE2F6AA7D22BEE9D41AF774C6CD5E500B01BA269D"}
+  ],
+  "primary_gaps": [
+    "longhaul command planned but not executed and CLI/Discovery budget validation conflicts",
+    "harvested seed corpus is not passed to the standard EpisodeRunner command",
+    "generated custom mutator is not compiled and linked into the target binary",
+    "harness/build/run identity can be overwritten or misbound across improvement rounds",
+    "lead hypothesis/localization are not yet a reliable pre-execution default decision path",
+    "unified task budget does not yet account for every stage",
+    "functional fix oracle can mistake non-semantic output for correct behavior",
+    "course eligibility and novelty/severity/official benchmark validation need alignment"
+  ]
+}

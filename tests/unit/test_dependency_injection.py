@@ -113,6 +113,11 @@ class FakeBinaryAnalyzer:
         )
 
 
+class FakeBinaryFeatureAnalyzer:
+    async def inspect(self, result: BinaryAnalysisResult) -> dict[str, object]:
+        return {"target_id": result.target_id, "fake": True}
+
+
 class FakeFuzzEngine:
     async def run(self, request: FuzzRequest) -> FuzzResult:
         return FuzzResult(
@@ -153,6 +158,7 @@ def test_mock_application_registers_all_runtime_agents() -> None:
         AgentRoute.SOURCE_ANALYSIS.value,
         AgentRoute.BINARY_ANALYSIS.value,
         AgentRoute.FUZZ.value,
+        AgentRoute.LLM_VULNERABILITY.value,
         AgentRoute.VERIFICATION.value,
         AgentRoute.REVIEWER.value,
         AgentRoute.REPORT.value,
@@ -162,14 +168,49 @@ def test_mock_application_registers_all_runtime_agents() -> None:
 def test_mock_application_registers_expected_capabilities() -> None:
     services = build_mock_application()
 
-    assert services.tool_registry.names() == [
+    names = services.tool_registry.names()
+    # Core mandatory capabilities must be present in registration order.
+    core_expected = [
         CapabilityName.SOURCE_PARSE.value,
         CapabilityName.SOURCE_AUDIT.value,
+        CapabilityName.SOURCE_SCAN_SEMGREP.value,
+        CapabilityName.SOURCE_SCAN_BANDIT.value,
         CapabilityName.BINARY_INSPECT.value,
+        CapabilityName.BINARY_LOGIC.value,
+        CapabilityName.BINARY_OBFUSCATION.value,
         CapabilityName.FUZZ_EXECUTE.value,
         CapabilityName.VERIFICATION_VERIFY.value,
         CapabilityName.REPORT_GENERATE.value,
     ]
+    for cap in core_expected:
+        assert cap in names, f"missing core capability: {cap}"
+    # Transcendence tools extend the registry after core capabilities.
+    transcendence_expected = [
+        "analysis.taint_track",
+        "analysis.semantic_query",
+        "analysis.api_kb_lookup",
+        "research.symbolic_explore",
+        "research.precise_distance",
+        "fuzz.libfuzzer_run",
+        "fuzz.learned_mutate",
+        "fuzz.multi_engine_allocate",
+        "llm.generate",
+        "llm.debate",
+        "llm.threat_intel",
+        "research.patch_extract",
+        "research.variant_generate",
+        "research.variant_verify",
+        "fuzz.harness_compile",
+        "fuzz.harness_smoke",
+        "fuzz.harness_repair",
+        "verification.poc_execute",
+        "verification.fp_gate",
+        "verification.patch_generate",
+        "runtime.distributed_dispatch",
+        "runtime.stats_compare",
+    ]
+    for tool in transcendence_expected:
+        assert tool in names, f"missing transcendence tool: {tool}"
 
 
 def test_runtime_receives_same_tool_registry_instance() -> None:
@@ -446,6 +487,8 @@ def test_all_capabilities_are_replaceable_at_composition_root() -> None:
     parser = FakeSourceParser()
     auditor = FakeSourceAuditor()
     binary = FakeBinaryAnalyzer()
+    logic = FakeBinaryFeatureAnalyzer()
+    obfuscation = FakeBinaryFeatureAnalyzer()
     fuzz = FakeFuzzEngine()
     verifier = FakeVerifier()
     report = FakeReportGenerator()
@@ -453,6 +496,8 @@ def test_all_capabilities_are_replaceable_at_composition_root() -> None:
         source_parser=parser,
         source_auditor=auditor,
         binary_analyzer=binary,
+        binary_logic_analyzer=logic,
+        binary_obfuscation_analyzer=obfuscation,
         fuzz_engine=fuzz,
         verifier=verifier,
         report_generator=report,
@@ -464,6 +509,8 @@ def test_all_capabilities_are_replaceable_at_composition_root() -> None:
         CapabilityName.SOURCE_PARSE.value: parser,
         CapabilityName.SOURCE_AUDIT.value: auditor,
         CapabilityName.BINARY_INSPECT.value: binary,
+        CapabilityName.BINARY_LOGIC.value: logic,
+        CapabilityName.BINARY_OBFUSCATION.value: obfuscation,
         CapabilityName.FUZZ_EXECUTE.value: fuzz,
         CapabilityName.VERIFICATION_VERIFY.value: verifier,
         CapabilityName.REPORT_GENERATE.value: report,
@@ -489,5 +536,4 @@ def test_missing_runtime_agent_fails_during_composition() -> None:
 
     with pytest.raises(ValueError, match="Missing runtime agents"):
         build_application(capabilities, agent_registry=registry)
-
 

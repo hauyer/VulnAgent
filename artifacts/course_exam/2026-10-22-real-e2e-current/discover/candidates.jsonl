@@ -1,0 +1,1370 @@
+[
+  {
+    "vulnerability_id": "vulnerability-ccd941b6-0fbf-44d8-986d-3e7a2c878ee0",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential path traversal",
+    "vulnerability_type": "path_traversal",
+    "cwe_id": "CWE-22",
+    "description": "Data from sys.argv reaches wnb->open. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/app/wordnet_app.py",
+      "function_name": "nltk.app.wordnet_app.app",
+      "line_start": 996,
+      "line_end": 996,
+      "binary_address": null,
+      "module_name": "nltk.app.wordnet_app",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.78,
+    "severity": "MEDIUM",
+    "evidence_ids": [
+      "evidence-05e7581e-e60d-45d6-b640-3bec3816c2f2",
+      "evidence-1b31675d-0ac7-4db3-91ff-07e8b88f7d2a",
+      "evidence-3b3172e3-4819-414c-b528-7030b842d491",
+      "evidence-3c135a33-b057-420d-b34d-015da5e2b57e",
+      "evidence-42ee88ac-9460-48bb-ade1-b160efa863c3",
+      "evidence-a8a55152-ced1-4985-aeff-24bdab69e115",
+      "evidence-c9a7cb58-74c2-4f1f-a2e1-5c2ffb5bedf2",
+      "evidence-e8429b85-7da4-46c1-966e-b992a304429d",
+      "evidence-21057a39-5683-4ef5-a210-ff01ea9e8c49"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-PATH-001",
+      "category": "path",
+      "sink": "wnb->open",
+      "source_kinds": [
+        "sys.argv"
+      ],
+      "taint_path": [
+        "sys.argv@977",
+        "call:getopt.getopt@976",
+        "assignment@976",
+        "call:str@985",
+        "assignment@985"
+      ],
+      "snippet": "wnb(port, not server_mode, logfilename)",
+      "column": 8,
+      "dynamic_only": false,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources",
+            "security_impact_supported layer: taint/data-flow/call-path"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/app/wordnet_app.py",
+        "location_function": "nltk.app.wordnet_app.app",
+        "access_class": "",
+        "cwe_family": "CWE-22",
+        "dedup_key": "nltk::::nltk/app/wordnet_app.py::nltk.app.wordnet_app.app::::cwe-22::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-7f7214ef-893d-456c-b60d-8618e2b8e604",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/classify/megam.py",
+      "function_name": "nltk.classify.megam.call_megam",
+      "line_start": 172,
+      "line_end": 172,
+      "binary_address": null,
+      "module_name": "nltk.classify.megam",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-0f8261db-fec7-40c1-9f7a-b97f0bf1e07c",
+      "evidence-56727901-69ba-4ce8-9b35-ad7bf6ce2e3e",
+      "evidence-7d8a7277-f180-441f-8d71-2c99fa11e601",
+      "evidence-9b495d38-818a-46e8-a8f4-7b111e9c6a58",
+      "evidence-cc6a4cf7-43e0-4d5e-bd09-3a35131749e6",
+      "evidence-fa3ef9c4-bb01-4086-8b03-6723275f30bf",
+      "evidence-afef5c98-7cf7-44f2-9ccc-e9b9400e09c4"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = subprocess.Popen(cmd, stdout=subprocess.PIPE)",
+      "column": 8,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/classify/megam.py",
+        "location_function": "nltk.classify.megam.call_megam",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/classify/megam.py::nltk.classify.megam.call_megam::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-92c86dea-3ceb-4c00-819d-445a86213daf",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/classify/senna.py",
+      "function_name": "nltk.classify.senna.Senna.tag_sents",
+      "line_start": 138,
+      "line_end": 138,
+      "binary_address": null,
+      "module_name": "nltk.classify.senna",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-0018e56f-7ffe-4586-8581-2dad0263fa14",
+      "evidence-144a1b9d-a723-4fe8-a7a5-9f1feabc7681",
+      "evidence-7c3336e3-5a3b-4950-99ab-24a04653e601",
+      "evidence-91788ab1-e656-4981-afd2-b0750742abdb",
+      "evidence-af696686-f25d-49de-b975-9fec2bdc9ddf",
+      "evidence-dc147563-27f0-4295-94bd-1b4a949bf93f",
+      "evidence-2255d30c-e90d-4c57-9d47-cb6a5442f0e6"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = Popen(_senna_cmd, stdin=PIPE, stdout=PIPE, stderr=PIPE)",
+      "column": 12,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/classify/senna.py",
+        "location_function": "nltk.classify.senna.Senna.tag_sents",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/classify/senna.py::nltk.classify.senna.senna.tag_sents::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-49514225-21ea-46ee-b5f8-313fa91b3b40",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/classify/tadm.py",
+      "function_name": "nltk.classify.tadm.call_tadm",
+      "line_start": 85,
+      "line_end": 85,
+      "binary_address": null,
+      "module_name": "nltk.classify.tadm",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-08c0610d-85b7-4489-8d53-dac56beb83b9",
+      "evidence-0c1a8f54-87a7-4f2a-9433-de35c4ff85e0",
+      "evidence-64bf3739-d893-4237-be53-fe69d239ef3d",
+      "evidence-7d865071-42cf-4b9b-94d0-4b7702ee67f9",
+      "evidence-bb4f00f7-b4ee-488b-828e-019f680b2a84",
+      "evidence-eccbafaf-5de6-4881-8162-a152efa4ae25",
+      "evidence-883b7f01-0324-4f40-9bbc-0a85904d927b"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = subprocess.Popen(cmd, stdout=sys.stdout)",
+      "column": 8,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/classify/tadm.py",
+        "location_function": "nltk.classify.tadm.call_tadm",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/classify/tadm.py::nltk.classify.tadm.call_tadm::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-5d24babb-30f1-46d5-b3a4-4eda88b29813",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential dynamic code execution",
+    "vulnerability_type": "dynamic_code_execution",
+    "cwe_id": "CWE-95",
+    "description": "A non-literal value reaches dangerous API eval. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/decorators.py",
+      "function_name": "nltk.decorators.new_wrapper",
+      "line_start": 136,
+      "line_end": 136,
+      "binary_address": null,
+      "module_name": "nltk.decorators",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.68,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-3248a7e1-937a-4403-a293-8ff3ba99d6a2",
+      "evidence-4baaa694-488d-4b1b-b1bc-84dfa1f59d3e",
+      "evidence-a14cb8ed-212b-4daf-ac7a-5d670a91ac94",
+      "evidence-c4c74daf-0927-4dbb-937a-0e75bd493d07",
+      "evidence-d787ee33-af8a-42cf-9f58-e167c24b4382",
+      "evidence-ec93d9f5-bf3b-4988-80ca-7dd64d9335b7",
+      "evidence-8fa1fb13-324f-4bc4-9aed-5a64e0aff30a"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-EVAL-001",
+      "category": "code_execution",
+      "sink": "eval",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "funcopy = eval(src, dict(_wrapper_=wrapper))",
+      "column": 14,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/decorators.py",
+        "location_function": "nltk.decorators.new_wrapper",
+        "access_class": "",
+        "cwe_family": "CWE-95",
+        "dedup_key": "nltk::::nltk/decorators.py::nltk.decorators.new_wrapper::::cwe-95::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-d0ec894c-90e9-421e-a8d7-09b99c79d805",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential dynamic code execution",
+    "vulnerability_type": "dynamic_code_execution",
+    "cwe_id": "CWE-95",
+    "description": "A non-literal value reaches dangerous API eval. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/decorators.py",
+      "function_name": "nltk.decorators.decorator._decorator",
+      "line_start": 204,
+      "line_end": 204,
+      "binary_address": null,
+      "module_name": "nltk.decorators",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.68,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-10ddd21f-f54e-4ef7-9ea1-35a73750e8e0",
+      "evidence-15d34301-15e7-47be-ad27-11b258e5726c",
+      "evidence-5120055f-9cdd-4933-a5f8-11209e391a98",
+      "evidence-84729469-b7d0-4fe5-9eb8-51c1e19c61cc",
+      "evidence-a00b11dd-0ca1-45e1-82bb-b0eea852f4a5",
+      "evidence-c1d1db69-2e63-4767-a855-3dd26cc63b3c",
+      "evidence-b5421686-ab3f-4c12-aa88-b44baaf4c2b3"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-EVAL-001",
+      "category": "code_execution",
+      "sink": "eval",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "dec_func = eval(src, dict(_func_=func, _call_=caller))",
+      "column": 19,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/decorators.py",
+        "location_function": "nltk.decorators.decorator._decorator",
+        "access_class": "",
+        "cwe_family": "CWE-95",
+        "dedup_key": "nltk::::nltk/decorators.py::nltk.decorators.decorator._decorator::::cwe-95::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-54641c1c-7129-4ac6-85c3-41fbe471441a",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/inference/prover9.py",
+      "function_name": "nltk.inference.prover9.Prover9Parent._call",
+      "line_start": 207,
+      "line_end": 209,
+      "binary_address": null,
+      "module_name": "nltk.inference.prover9",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-0f457bcf-8bb2-497c-a037-03416fe75fc2",
+      "evidence-4cc476b0-0448-4a47-b716-3ca30a24a3ac",
+      "evidence-58422589-d1ea-4639-8d99-0b9393398c85",
+      "evidence-6c419699-729a-4937-b1b9-96adf387e070",
+      "evidence-704d17f2-e7ab-45c2-9f59-1c4a406a347d",
+      "evidence-b6a719d3-cc17-498e-974f-90d90761b6a0",
+      "evidence-b1c1581d-4b55-4e53-8238-669f3caedc87"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = subprocess.Popen(",
+      "column": 12,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/inference/prover9.py",
+        "location_function": "nltk.inference.prover9.Prover9Parent._call",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/inference/prover9.py::nltk.inference.prover9.prover9parent._call::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-cedbbea3-d49a-438a-80f6-497d1b9d3bee",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/internals.py",
+      "function_name": "nltk.internals.java",
+      "line_start": 140,
+      "line_end": 140,
+      "binary_address": null,
+      "module_name": "nltk.internals",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-1a078cff-c810-47cb-9919-8c59e6972b5b",
+      "evidence-6b8ea805-febc-4f88-b314-369f2e54da79",
+      "evidence-b1cecd04-1e85-4c11-a31e-d85e2faafb79",
+      "evidence-dea6cdd4-e89b-45a7-83b6-fbe6340cd3fa",
+      "evidence-f384ca43-8b51-4d85-9df2-53400d156877",
+      "evidence-f649cfd3-157b-4200-86ee-dd8626f24bb4",
+      "evidence-e882e384-a39f-4d01-ad59-35cda57c2c16"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = subprocess.Popen(cmd, stdin=stdin, stdout=stdout, stderr=stderr)",
+      "column": 8,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/internals.py",
+        "location_function": "nltk.internals.java",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/internals.py::nltk.internals.java::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-76074850-62a5-46ab-aaba-fde4cbca1b9d",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential dynamic code execution",
+    "vulnerability_type": "dynamic_code_execution",
+    "cwe_id": "CWE-95",
+    "description": "A non-literal value reaches dangerous API eval. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/internals.py",
+      "function_name": "nltk.internals.read_str",
+      "line_start": 231,
+      "line_end": 231,
+      "binary_address": null,
+      "module_name": "nltk.internals",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.68,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-1042d162-80db-48a4-866e-c0959a4c5a1d",
+      "evidence-254f5006-f553-49f8-b029-6583738137a5",
+      "evidence-4b66650f-550b-4201-9619-9db60913a1f6",
+      "evidence-6b1bb531-a5c3-43f6-84a0-b40cf5020559",
+      "evidence-773a9466-41c0-46e7-a468-f56ad4890a49",
+      "evidence-ece64997-eb46-4f24-9ca7-b1d2bcae0c8f",
+      "evidence-5994fe66-28f5-4d0e-9002-961d91ec8181"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-EVAL-001",
+      "category": "code_execution",
+      "sink": "eval",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "return eval(s[start_position : match.end()]), match.end()",
+      "column": 15,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/internals.py",
+        "location_function": "nltk.internals.read_str",
+        "access_class": "",
+        "cwe_family": "CWE-95",
+        "dedup_key": "nltk::::nltk/internals.py::nltk.internals.read_str::::cwe-95::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-023ecd1d-7ffc-4d02-8d22-bab52f1f9699",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/sem/boxer.py",
+      "function_name": "nltk.sem.boxer.Boxer._call",
+      "line_start": 267,
+      "line_end": 267,
+      "binary_address": null,
+      "module_name": "nltk.sem.boxer",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-9bfa5286-1657-4ce3-b913-d4af8d336a18",
+      "evidence-9d85ff27-ab68-4bf9-9455-b0ed2f811740",
+      "evidence-b039982f-0182-4962-9870-81d661d48cd5",
+      "evidence-c4cfbcaf-f1b8-4180-a217-4a57d592935a",
+      "evidence-f174340c-4936-41d5-af32-5800ddae9864",
+      "evidence-f6b5ae63-d0d1-4349-b9ad-90af73bea725",
+      "evidence-ea13d4d9-45af-4474-a533-f084744bb8ff"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)",
+      "column": 16,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/sem/boxer.py",
+        "location_function": "nltk.sem.boxer.Boxer._call",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/sem/boxer.py::nltk.sem.boxer.boxer._call::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-767e10cb-5da2-4f54-9052-80bd6f1d39a7",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "description": "A non-literal value reaches dangerous API subprocess.Popen. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/sem/boxer.py",
+      "function_name": "nltk.sem.boxer.Boxer._call",
+      "line_start": 271,
+      "line_end": 276,
+      "binary_address": null,
+      "module_name": "nltk.sem.boxer",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.62,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-22073a24-f1d7-4470-8d4e-6d58a3048895",
+      "evidence-4215aba4-e039-47e8-8af2-aef4d2417a08",
+      "evidence-55c1e0f6-ef4f-4874-bc72-0674c66c5134",
+      "evidence-563224d9-7e92-4316-bce7-5fbf314db00e",
+      "evidence-638a168d-8c80-452c-ba58-88b2e8503eb0",
+      "evidence-99dffb36-b368-45d6-97ce-d10de5ce9813",
+      "evidence-f31f2ec9-77c8-40d6-a87a-d306836ae823"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-CMD-001",
+      "category": "command",
+      "sink": "subprocess.Popen",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "p = subprocess.Popen(",
+      "column": 16,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/sem/boxer.py",
+        "location_function": "nltk.sem.boxer.Boxer._call",
+        "access_class": "",
+        "cwe_family": "CWE-78",
+        "dedup_key": "nltk::::nltk/sem/boxer.py::nltk.sem.boxer.boxer._call::::cwe-78::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-ff77400c-ff70-44c4-8326-6a08e1f95c85",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential SQL injection",
+    "vulnerability_type": "sql_injection",
+    "cwe_id": "CWE-89",
+    "description": "Data from param:query reaches cur.execute. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/sem/chat80.py",
+      "function_name": "nltk.sem.chat80.sql_query",
+      "line_start": 458,
+      "line_end": 458,
+      "binary_address": null,
+      "module_name": "nltk.sem.chat80",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.82,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-0235d0d7-aa1f-4af9-9086-1851cf1e9dbc",
+      "evidence-036930b9-74d7-4bf3-9bb1-c9c10116b45f",
+      "evidence-31c2fa9e-ea9a-4476-b3a9-597d9f252940",
+      "evidence-352d2041-ff70-4c41-96fa-e9a33cb22a95",
+      "evidence-4636b381-8eed-401b-a7e3-4584d50c6692",
+      "evidence-668d01e0-97f3-4627-91ff-f6b9b75b16cd",
+      "evidence-b5d0fa05-0ae0-49c2-9e69-a3b1dd9db53a",
+      "evidence-c417cf6d-7e94-4d17-9bf4-399403210f97",
+      "evidence-bd3bd2ed-a0ea-4e3a-b139-8c3f1aef5cf8"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-SQL-001",
+      "category": "sql",
+      "sink": "cur.execute",
+      "source_kinds": [
+        "param:query"
+      ],
+      "taint_path": [
+        "param:query@444"
+      ],
+      "snippet": "return cur.execute(query)",
+      "column": 15,
+      "dynamic_only": false,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources",
+            "security_impact_supported layer: taint/data-flow/call-path"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/sem/chat80.py",
+        "location_function": "nltk.sem.chat80.sql_query",
+        "access_class": "",
+        "cwe_family": "CWE-89",
+        "dedup_key": "nltk::::nltk/sem/chat80.py::nltk.sem.chat80.sql_query::::cwe-89::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-63fbe301-39f1-47b5-ab4d-bfbfa32a5900",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential dynamic code execution",
+    "vulnerability_type": "dynamic_code_execution",
+    "cwe_id": "CWE-95",
+    "description": "A non-literal value reaches dangerous API exec. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/sem/util.py",
+      "function_name": "nltk.sem.util.demo",
+      "line_start": 274,
+      "line_end": 274,
+      "binary_address": null,
+      "module_name": "nltk.sem.util",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.68,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-029ff351-8eba-487d-8633-cd24e69fae82",
+      "evidence-1eb447c8-3768-4f8b-8a4b-74a831d337c8",
+      "evidence-5f171508-d6bd-4464-bccd-2b12fe38835e",
+      "evidence-7367ce01-efc1-4b1e-a85d-2d5605037600",
+      "evidence-e0bca3d5-50ac-4861-a9b3-d77a69cb26fe",
+      "evidence-f0b17390-440f-475c-be43-f376c174c689",
+      "evidence-2ae711ee-7a05-4778-a495-08f315629473"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-EVAL-001",
+      "category": "code_execution",
+      "sink": "exec",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "exec(\"import %s as model\" % options.model)",
+      "column": 8,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/sem/util.py",
+        "location_function": "nltk.sem.util.demo",
+        "access_class": "",
+        "cwe_family": "CWE-95",
+        "dedup_key": "nltk::::nltk/sem/util.py::nltk.sem.util.demo::::cwe-95::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-5657c362-2144-4bad-b38d-c01a1f0d7823",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential dynamic code execution",
+    "vulnerability_type": "dynamic_code_execution",
+    "cwe_id": "CWE-95",
+    "description": "A non-literal value reaches dangerous API eval. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/tokenize/texttiling.py",
+      "function_name": "nltk.tokenize.texttiling.smooth",
+      "line_start": 451,
+      "line_end": 451,
+      "binary_address": null,
+      "module_name": "nltk.tokenize.texttiling",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.68,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-08ea2d4f-7da4-411f-bfd2-e4ac7ac62826",
+      "evidence-5edc3f84-ce4e-4093-802a-3ab89100f52c",
+      "evidence-b5517edd-72ca-42b5-b176-4da930940db9",
+      "evidence-b83e85ec-7d7b-4aaa-9e64-13a2d8cf0c23",
+      "evidence-e9b9ba97-d4ed-4346-b072-0651cc956d40",
+      "evidence-fa8452f2-cf5e-4edd-a548-9c323b0925f6",
+      "evidence-0957ddf0-b8d1-4d6e-a527-f597d881969d"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-EVAL-001",
+      "category": "code_execution",
+      "sink": "eval",
+      "source_kinds": [
+        "dynamic_value"
+      ],
+      "taint_path": [],
+      "snippet": "w = eval(\"numpy.\" + window + \"(window_len)\")",
+      "column": 12,
+      "dynamic_only": true,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/tokenize/texttiling.py",
+        "location_function": "nltk.tokenize.texttiling.smooth",
+        "access_class": "",
+        "cwe_family": "CWE-95",
+        "dedup_key": "nltk::::nltk/tokenize/texttiling.py::nltk.tokenize.texttiling.smooth::::cwe-95::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-e0883eb9-beae-4a7e-90e0-f804fb1282f8",
+    "task_id": "course-01-932e8d71",
+    "title": "Potential path traversal",
+    "vulnerability_type": "path_traversal",
+    "cwe_id": "CWE-22",
+    "description": "Data from sys.argv reaches print_deprecated_uses->open. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "tools/find_deprecated.py",
+      "function_name": "tools.find_deprecated.main",
+      "line_start": 239,
+      "line_end": 239,
+      "binary_address": null,
+      "module_name": "tools.find_deprecated",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "PythonSourceAuditor",
+    "confidence": 0.78,
+    "severity": "MEDIUM",
+    "evidence_ids": [
+      "evidence-0e1c63cd-4982-4dc0-9143-baa7271b412a",
+      "evidence-13807313-612f-4357-9a9b-85d8693764d1",
+      "evidence-43348571-23f6-4cd9-8f87-2b9618920334",
+      "evidence-5d389555-cd62-4797-9efa-20fd13c8ff25",
+      "evidence-718de08b-0153-4a06-863a-7588d8e910d7",
+      "evidence-87640da6-a1d7-43b9-8a5e-0392a4aa2157",
+      "evidence-94f32480-1f63-4479-a2f1-92f33403a980",
+      "evidence-e97adce2-9e36-4eac-a04c-aaf25395986b",
+      "evidence-cbd85dd4-55fb-41a6-acdd-a98fcd691fb3"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_ast_rules",
+      "rule_id": "VA-PY-PATH-001",
+      "category": "path",
+      "sink": "print_deprecated_uses->open",
+      "source_kinds": [
+        "sys.argv"
+      ],
+      "taint_path": [
+        "sys.argv@226",
+        "assignment@226"
+      ],
+      "snippet": "dep_names = print_deprecated_uses(paths)",
+      "column": 16,
+      "dynamic_only": false,
+      "limitations": [
+        "interprocedural taint via project-wide function summaries",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources",
+            "security_impact_supported layer: taint/data-flow/call-path"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "tools/find_deprecated.py",
+        "location_function": "tools.find_deprecated.main",
+        "access_class": "",
+        "cwe_family": "CWE-22",
+        "dedup_key": "nltk::::tools/find_deprecated.py::tools.find_deprecated.main::::cwe-22::",
+        "initial_bucket": ""
+      }
+    }
+  },
+  {
+    "vulnerability_id": "vulnerability-744df60d-5e85-4d54-9326-e49fac31835a",
+    "task_id": "course-01-932e8d71",
+    "title": "Unauthenticated process termination endpoint",
+    "vulnerability_type": "authz_missing",
+    "cwe_id": "CWE-306",
+    "description": "HTTP handler MyServerHandler.do_GET reaches sensitive operation 'os._exit' (line 93) with authz verdict 'unknown' and no effective authorization gate on the reachable path. This is a discovery candidate and requires independent verification.",
+    "target_id": "nltk",
+    "location": {
+      "file_path": "nltk/app/wordnet_app.py",
+      "function_name": "os._exit",
+      "line_start": 93,
+      "line_end": 93,
+      "binary_address": null,
+      "module_name": "nltk.app.wordnet_app",
+      "source_snapshot_id": null,
+      "provenance": null
+    },
+    "source_agent": "source_audit",
+    "source_type": "source",
+    "producer": "AuthorizationAnalyzer",
+    "confidence": 0.7,
+    "severity": "HIGH",
+    "evidence_ids": [
+      "evidence-bbe3f501-4807-4f1a-a101-148e765a333e",
+      "evidence-deba8c32-f77f-4169-a35a-8a687efa6b39",
+      "evidence-0987caa1-223a-4ff5-9774-e89db4e3f303"
+    ],
+    "status": "confirmed",
+    "metadata": {
+      "analysis_engine": "python_authz_ctrl_path",
+      "category": "process_termination",
+      "rule": "process_termination",
+      "authz_verdict": "unknown",
+      "handler_symbol": "MyServerHandler.do_GET",
+      "sink": "os._exit",
+      "course_entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84,
+        "symbol": "MyServerHandler.do_GET"
+      },
+      "course_trace": [
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84,
+          "symbol": "MyServerHandler.do_GET",
+          "kind": "handler_entry"
+        },
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84,
+          "symbol": "",
+          "kind": "control_condition",
+          "note": "if os.path.isfile(usp):"
+        },
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84,
+          "symbol": "",
+          "kind": "control_condition",
+          "note": "if unquote_plus(sp) == \"SHUTDOWN THE SERVER\":"
+        },
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84,
+          "symbol": "",
+          "kind": "control_condition",
+          "note": "if usp == \"NLTK Wordnet Browser Database Info.html\":"
+        },
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 93,
+          "symbol": "os._exit",
+          "kind": "sensitive_operation"
+        },
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 93,
+          "symbol": "",
+          "kind": "auth_check",
+          "note": "unknown"
+        }
+      ],
+      "course_reasoning": "HTTP handler MyServerHandler.do_GET reaches sensitive operation 'os._exit' (line 93) with authz verdict 'unknown' and no effective authorization gate on the reachable path.",
+      "control_conditions": [
+        "if unquote_plus(sp) == \"SHUTDOWN THE SERVER\":",
+        "elif sp == \"\":  # First request.",
+        "elif sp.endswith(\".html\"):  # Trying to fetch a HTML file TODO:",
+        "if usp == \"NLTK Wordnet Browser Database Info.html\":",
+        "if os.path.isfile(usp):",
+        "elif sp.startswith(\"search\"):",
+        "elif sp.startswith(\"lookup_\"):",
+        "elif sp == \"start_page\":"
+      ],
+      "guards": [
+        "if unquote_plus(sp) == \"SHUTDOWN THE SERVER\":",
+        "if server_mode:",
+        "elif sp == \"\":  # First request.",
+        "if not server_mode and firstClient:",
+        "elif sp.endswith(\".html\"):  # Trying to fetch a HTML file TODO:",
+        "if usp == \"NLTK Wordnet Browser Database Info.html\":",
+        "if os.path.isfile(usp):",
+        "elif sp.startswith(\"search\"):",
+        "elif sp.startswith(\"lookup_\"):",
+        "elif sp == \"start_page\":"
+      ],
+      "path_model": [
+        {
+          "kind": "handler_entry",
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84,
+          "symbol": "MyServerHandler.do_GET",
+          "note": ""
+        },
+        {
+          "kind": "sensitive_operation",
+          "file": "nltk/app/wordnet_app.py",
+          "line": 93,
+          "symbol": "os._exit",
+          "note": ""
+        }
+      ],
+      "snippet": "os._exit(0)",
+      "uncertainties": [
+        "no authorization-related guard observed",
+        "runtime-mode guard at line 88 affects reach; default mode not resolved statically",
+        "runtime-mode guard at line 97 affects reach; default mode not resolved statically"
+      ],
+      "limitations": [
+        "intraprocedural control flow + one helper level only",
+        "default runtime mode not resolved statically",
+        "candidate requires independent verification"
+      ],
+      "severity_assessment": {
+        "grade": "unknown",
+        "rationale": [
+          "no impact beyond an unverified fault signal; CWE/title did not raise the grade"
+        ],
+        "evidence_based": false,
+        "facts": {
+          "entry_layer": "static_reachable",
+          "input_controlled": false,
+          "access_class": "",
+          "impact": "unknown",
+          "reachability": "unknown",
+          "preconditions": [],
+          "basis": [
+            "root_cause_supported layer: >=2 independent probative sources"
+          ]
+        }
+      },
+      "root_cause_identity": {
+        "project": "nltk",
+        "commit": "",
+        "location_file": "nltk/app/wordnet_app.py",
+        "location_function": "os._exit",
+        "access_class": "",
+        "cwe_family": "CWE-306",
+        "dedup_key": "nltk::::nltk/app/wordnet_app.py::os._exit::::cwe-306::",
+        "initial_bucket": ""
+      }
+    }
+  }
+]

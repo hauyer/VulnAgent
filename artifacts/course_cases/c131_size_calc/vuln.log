@@ -1,0 +1,51 @@
+=================================================================
+==81==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5060000000c0 at pc 0x653c54b05955 bp 0x7ffc5e98e9b0 sp 0x7ffc5e98e9a8
+WRITE of size 8 at 0x5060000000c0 thread T0
+    #0 0x653c54b05954 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c131_size_calc/vuln.c:11:48
+    #1 0x653c54b05c68 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #2 0x75d22dd3b1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #3 0x75d22dd3b28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x653c54a2c364 in _start (/tmp/c131_size_calc-vuln+0x2c364) (BuildId: 75660bcf1a4a3f9420962ab5a5d3dc26e32c65e2)
+
+0x5060000000c0 is located 0 bytes after 64-byte region [0x506000000080,0x5060000000c0)
+allocated by thread T0 here:
+    #0 0x653c54ac71b3 in malloc (/tmp/c131_size_calc-vuln+0xc71b3) (BuildId: 75660bcf1a4a3f9420962ab5a5d3dc26e32c65e2)
+    #1 0x653c54b0584e in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c131_size_calc/vuln.c:9:34
+    #2 0x653c54b05c68 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #3 0x75d22dd3b1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x75d22dd3b28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x653c54a2c364 in _start (/tmp/c131_size_calc-vuln+0x2c364) (BuildId: 75660bcf1a4a3f9420962ab5a5d3dc26e32c65e2)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /repo/benchmarks/course_cases/c131_size_calc/vuln.c:11:48 in LLVMFuzzerTestOneInput
+Shadow bytes around the buggy address:
+  0x505ffffffe00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x505ffffffe80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x505fffffff00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x505fffffff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x506000000000: fa fa fa fa 00 00 00 00 00 00 00 02 fa fa fa fa
+=>0x506000000080: 00 00 00 00 00 00 00 00[fa]fa fa fa fa fa fa fa
+  0x506000000100: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x506000000180: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x506000000200: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x506000000280: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x506000000300: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==81==ABORTING

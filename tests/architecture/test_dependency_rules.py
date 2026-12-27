@@ -137,7 +137,15 @@ def test_production_code_uses_contracts_not_compatibility_models() -> None:
 def test_only_verification_boundary_writes_final_finding_status() -> None:
     """CONFIRMED/REJECTED decisions must not leak into discovery modules."""
     violations: list[str] = []
-    allowed = {SOURCE_ROOT / "verification", SOURCE_ROOT / "agents" / "verification_agent.py", SOURCE_ROOT / "contracts"}
+    allowed = {
+        SOURCE_ROOT / "verification",
+        SOURCE_ROOT / "agents" / "verification_agent.py",
+        # R4: the static-lead readiness gate is the Verification boundary's
+        # "hold at UNCERTAIN" half; it is called only by VerificationAgent and
+        # never writes CONFIRMED/REJECTED.
+        SOURCE_ROOT / "agents" / "static_lead_gate.py",
+        SOURCE_ROOT / "contracts",
+    }
     for path in SOURCE_ROOT.rglob("*.py"):
         if any(path == root or root in path.parents for root in allowed):
             continue

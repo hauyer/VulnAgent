@@ -1,0 +1,75 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 1
+INFO: Loaded 1 modules   (15 inline 8-bit counters): 15 [0x5a7a029c8f98, 0x5a7a029c8fa7), 
+INFO: Loaded 1 PC tables (15 PCs): 15 [0x5a7a029c8fa8,0x5a7a029c9098), 
+INFO:        0 files found in /workspace/seed_corpus
+INFO: A corpus is not provided, starting from an empty corpus
+#2	INITED cov: 7 ft: 7 corp: 1/1b exec/s: 0 rss: 32Mb
+=================================================================
+==8==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x502000021ca0 at pc 0x5a7a0292b9b4 bp 0x7ffdcde022b0 sp 0x7ffdcde01a68
+WRITE of size 18 at 0x502000021ca0 thread T0
+    #0 0x5a7a0292b9b3 in strcpy (/workspace/round-0/vuln_build/target+0xe89b3) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #1 0x5a7a029826b8 in LLVMFuzzerTestOneInput /workspace/src/vuln.c:12:5
+    #2 0x5a7a0288fca4 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/round-0/vuln_build/target+0x4cca4) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #3 0x5a7a0288f399 in fuzzer::Fuzzer::RunOne(unsigned char const*, unsigned long, bool, fuzzer::InputInfo*, bool, bool*) (/workspace/round-0/vuln_build/target+0x4c399) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #4 0x5a7a02890b85 in fuzzer::Fuzzer::MutateAndTestOne() (/workspace/round-0/vuln_build/target+0x4db85) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #5 0x5a7a028916e5 in fuzzer::Fuzzer::Loop(std::vector<fuzzer::SizedFile, std::allocator<fuzzer::SizedFile>>&) (/workspace/round-0/vuln_build/target+0x4e6e5) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #6 0x5a7a0287e9bf in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/round-0/vuln_build/target+0x3b9bf) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #7 0x5a7a028a9046 in main (/workspace/round-0/vuln_build/target+0x66046) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #8 0x7c9dfd7111c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #9 0x7c9dfd71128a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #10 0x5a7a028739a4 in _start (/workspace/round-0/vuln_build/target+0x309a4) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+
+0x502000021ca0 is located 0 bytes after 16-byte region [0x502000021c90,0x502000021ca0)
+allocated by thread T0 here:
+    #0 0x5a7a02943dd3 in malloc (/workspace/round-0/vuln_build/target+0x100dd3) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #1 0x5a7a029823bc in LLVMFuzzerTestOneInput /workspace/src/vuln.c:7:25
+    #2 0x5a7a0288fca4 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/round-0/vuln_build/target+0x4cca4) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #3 0x5a7a0288f399 in fuzzer::Fuzzer::RunOne(unsigned char const*, unsigned long, bool, fuzzer::InputInfo*, bool, bool*) (/workspace/round-0/vuln_build/target+0x4c399) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #4 0x5a7a02890b85 in fuzzer::Fuzzer::MutateAndTestOne() (/workspace/round-0/vuln_build/target+0x4db85) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #5 0x5a7a028916e5 in fuzzer::Fuzzer::Loop(std::vector<fuzzer::SizedFile, std::allocator<fuzzer::SizedFile>>&) (/workspace/round-0/vuln_build/target+0x4e6e5) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #6 0x5a7a0287e9bf in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/round-0/vuln_build/target+0x3b9bf) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #7 0x5a7a028a9046 in main (/workspace/round-0/vuln_build/target+0x66046) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+    #8 0x7c9dfd7111c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #9 0x7c9dfd71128a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #10 0x5a7a028739a4 in _start (/workspace/round-0/vuln_build/target+0x309a4) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/workspace/round-0/vuln_build/target+0xe89b3) (BuildId: 5e41f63c93db9eb41665a1f170bbbf5f11cf3269) in strcpy
+Shadow bytes around the buggy address:
+  0x502000021a00: fa fa fd fd fa fa fd fa fa fa fd fa fa fa fd fd
+  0x502000021a80: fa fa fd fa fa fa fd fa fa fa fd fd fa fa fd fa
+  0x502000021b00: fa fa fd fa fa fa fd fd fa fa fd fa fa fa fd fa
+  0x502000021b80: fa fa fd fd fa fa fd fd fa fa fd fa fa fa fd fd
+  0x502000021c00: fa fa fd fd fa fa fd fd fa fa fd fd fa fa fd fd
+=>0x502000021c80: fa fa 00 00[fa]fa fa fa fa fa fa fa fa fa fa fa
+  0x502000021d00: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000021d80: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000021e00: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000021e80: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000021f00: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==8==ABORTING
+MS: 1 InsertRepeatedBytes-; base unit: adc83b19e793491b1c6ea0fd8b46cd9f32e592fc
+0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xa,
+\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\012
+artifact_prefix='/workspace/round-0/fuzz/artifacts/'; Test unit written to /workspace/round-0/fuzz/artifacts/crash-2d730ed1bcf38a2f7c73ed2be36993957b214d95
+Base64: /////////////////////wo=
+Aborted (core dumped)

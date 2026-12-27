@@ -1,0 +1,6547 @@
+{
+  "adapter": {
+    "evidence": [
+      {
+        "basis": "static_call_graph",
+        "entry": {
+          "file": "nltk/app/wordnet_app.py",
+          "file_sha256": "f4fa4adcef89df0d861793a38e16d39c963825f17cbf1205d4682f9e5b9a4f23",
+          "line": 84,
+          "methods": [
+            "GET"
+          ],
+          "route_path": "<request-path>",
+          "symbol": "nltk.app.wordnet_app.MyServerHandler.do_GET"
+        },
+        "finding_id": "exam-nltk-40d0bc1d-0",
+        "limitations": [
+          "call-graph reachability is not taint flow",
+          "dynamic dispatch and runtime registration may be unresolved"
+        ],
+        "path": [
+          "nltk.app.wordnet_app.MyServerHandler.do_GET"
+        ],
+        "project_identity": "https://github.com/nltk/nltk",
+        "sink": {
+          "callee": "os._exit",
+          "file": "nltk/app/wordnet_app.py",
+          "file_sha256": "f4fa4adcef89df0d861793a38e16d39c963825f17cbf1205d4682f9e5b9a4f23",
+          "line": 93,
+          "symbol": "nltk.app.wordnet_app.MyServerHandler.do_GET"
+        },
+        "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+        "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+        "status": "resolved"
+      }
+    ],
+    "evidence_count": 1,
+    "exploration": [
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-627",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-27",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-628",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-28",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-629",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-29",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 109
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-5",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-630",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 167
+          },
+          "finding_id": "exam-nltk-40d0bc1d-30",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-6",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-631",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 177
+          },
+          "finding_id": "exam-nltk-40d0bc1d-31",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 111
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-7",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-632",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-32",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 212
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-8",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-633",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-33",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-9",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-634",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 349
+          },
+          "finding_id": "exam-nltk-40d0bc1d-34",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 214
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-10",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-635",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 350
+          },
+          "finding_id": "exam-nltk-40d0bc1d-35",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 223
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-11",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-636",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 359
+          },
+          "finding_id": "exam-nltk-40d0bc1d-36",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-12",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-637",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 365
+          },
+          "finding_id": "exam-nltk-40d0bc1d-37",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 225
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-13",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-638",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 506
+          },
+          "finding_id": "exam-nltk-40d0bc1d-38",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 226
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-14",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-639",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 571
+          },
+          "finding_id": "exam-nltk-40d0bc1d-39",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-15",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-640",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 617
+          },
+          "finding_id": "exam-nltk-40d0bc1d-40",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 228
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-16",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-641",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 635
+          },
+          "finding_id": "exam-nltk-40d0bc1d-41",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 264
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-17",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-642",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 680
+          },
+          "finding_id": "exam-nltk-40d0bc1d-42",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-18",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-643",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-43",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 266
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-19",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-644",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 699
+          },
+          "finding_id": "exam-nltk-40d0bc1d-44",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 695
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-20",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-645",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 714
+          },
+          "finding_id": "exam-nltk-40d0bc1d-45",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-21",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-646",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 726
+          },
+          "finding_id": "exam-nltk-40d0bc1d-46",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 697
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-22",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-647",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 730
+          },
+          "finding_id": "exam-nltk-40d0bc1d-47",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 931
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 928
+          },
+          "finding_id": "exam-nltk-40d0bc1d-23",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 131
+          },
+          "finding_id": "exam-nltk-40d0bc1d-648",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 744
+          },
+          "finding_id": "exam-nltk-40d0bc1d-48",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 928
+          },
+          "finding_id": "exam-nltk-40d0bc1d-24",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-649",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 758
+          },
+          "finding_id": "exam-nltk-40d0bc1d-49",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 928
+          },
+          "finding_id": "exam-nltk-40d0bc1d-25",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-650",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 807
+          },
+          "finding_id": "exam-nltk-40d0bc1d-50",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 934
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 928
+          },
+          "finding_id": "exam-nltk-40d0bc1d-26",
+          "origin": "funccluster"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-651",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 828
+          },
+          "finding_id": "exam-nltk-40d0bc1d-51",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 797
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 791
+          },
+          "finding_id": "exam-nltk-40d0bc1d-295",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-652",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-52",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 791
+          },
+          "finding_id": "exam-nltk-40d0bc1d-296",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-653",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-53",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 799
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 791
+          },
+          "finding_id": "exam-nltk-40d0bc1d-297",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-654",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-54",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 814
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 814
+          },
+          "finding_id": "exam-nltk-40d0bc1d-298",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-655",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 167
+          },
+          "finding_id": "exam-nltk-40d0bc1d-55",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 814
+          },
+          "finding_id": "exam-nltk-40d0bc1d-299",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-656",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 177
+          },
+          "finding_id": "exam-nltk-40d0bc1d-56",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 816
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 814
+          },
+          "finding_id": "exam-nltk-40d0bc1d-300",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-657",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-57",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2271
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2264
+          },
+          "finding_id": "exam-nltk-40d0bc1d-301",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-658",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-58",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2264
+          },
+          "finding_id": "exam-nltk-40d0bc1d-302",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-659",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 349
+          },
+          "finding_id": "exam-nltk-40d0bc1d-59",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2273
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2264
+          },
+          "finding_id": "exam-nltk-40d0bc1d-303",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-660",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 350
+          },
+          "finding_id": "exam-nltk-40d0bc1d-60",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2294
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2287
+          },
+          "finding_id": "exam-nltk-40d0bc1d-304",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-661",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 359
+          },
+          "finding_id": "exam-nltk-40d0bc1d-61",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2287
+          },
+          "finding_id": "exam-nltk-40d0bc1d-305",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-662",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 365
+          },
+          "finding_id": "exam-nltk-40d0bc1d-62",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2296
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2287
+          },
+          "finding_id": "exam-nltk-40d0bc1d-306",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-663",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 506
+          },
+          "finding_id": "exam-nltk-40d0bc1d-63",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2309
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2301
+          },
+          "finding_id": "exam-nltk-40d0bc1d-307",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-664",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 571
+          },
+          "finding_id": "exam-nltk-40d0bc1d-64",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2301
+          },
+          "finding_id": "exam-nltk-40d0bc1d-308",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-665",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 617
+          },
+          "finding_id": "exam-nltk-40d0bc1d-65",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2311
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2301
+          },
+          "finding_id": "exam-nltk-40d0bc1d-309",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-666",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 635
+          },
+          "finding_id": "exam-nltk-40d0bc1d-66",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2312
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2301
+          },
+          "finding_id": "exam-nltk-40d0bc1d-310",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-667",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 680
+          },
+          "finding_id": "exam-nltk-40d0bc1d-67",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2301
+          },
+          "finding_id": "exam-nltk-40d0bc1d-311",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-668",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-68",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2314
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2301
+          },
+          "finding_id": "exam-nltk-40d0bc1d-312",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-669",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 699
+          },
+          "finding_id": "exam-nltk-40d0bc1d-69",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2326
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-313",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 141
+          },
+          "finding_id": "exam-nltk-40d0bc1d-670",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 714
+          },
+          "finding_id": "exam-nltk-40d0bc1d-70",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-314",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-671",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 726
+          },
+          "finding_id": "exam-nltk-40d0bc1d-71",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2328
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-315",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-672",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 730
+          },
+          "finding_id": "exam-nltk-40d0bc1d-72",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2329
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-316",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-673",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 744
+          },
+          "finding_id": "exam-nltk-40d0bc1d-73",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-317",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-674",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 758
+          },
+          "finding_id": "exam-nltk-40d0bc1d-74",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2331
+          },
+          "entry_point": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-318",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-675",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 807
+          },
+          "finding_id": "exam-nltk-40d0bc1d-75",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1393
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1377
+          },
+          "finding_id": "exam-nltk-40d0bc1d-519",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-676",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 828
+          },
+          "finding_id": "exam-nltk-40d0bc1d-76",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1377
+          },
+          "finding_id": "exam-nltk-40d0bc1d-520",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-677",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-77",
+          "origin": "samefile"
+        },
+        "reason": "no_static_callgraph_path",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1395
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1377
+          },
+          "finding_id": "exam-nltk-40d0bc1d-521",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-678",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-78",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1414
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1407
+          },
+          "finding_id": "exam-nltk-40d0bc1d-522",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-679",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 167
+          },
+          "finding_id": "exam-nltk-40d0bc1d-79",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1407
+          },
+          "finding_id": "exam-nltk-40d0bc1d-523",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-680",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 177
+          },
+          "finding_id": "exam-nltk-40d0bc1d-80",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1416
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1407
+          },
+          "finding_id": "exam-nltk-40d0bc1d-524",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-681",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-81",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1429
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1423
+          },
+          "finding_id": "exam-nltk-40d0bc1d-525",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-682",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-82",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1423
+          },
+          "finding_id": "exam-nltk-40d0bc1d-526",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-683",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 349
+          },
+          "finding_id": "exam-nltk-40d0bc1d-83",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1431
+          },
+          "entry_point": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1423
+          },
+          "finding_id": "exam-nltk-40d0bc1d-527",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-684",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 350
+          },
+          "finding_id": "exam-nltk-40d0bc1d-84",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/logic.py",
+            "line": 315
+          },
+          "entry_point": {
+            "file": "nltk/sem/logic.py",
+            "line": 299
+          },
+          "finding_id": "exam-nltk-40d0bc1d-585",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-685",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 359
+          },
+          "finding_id": "exam-nltk-40d0bc1d-85",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/logic.py",
+            "line": 447
+          },
+          "entry_point": {
+            "file": "nltk/sem/logic.py",
+            "line": 447
+          },
+          "finding_id": "exam-nltk-40d0bc1d-586",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-686",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 365
+          },
+          "finding_id": "exam-nltk-40d0bc1d-86",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1201
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1155
+          },
+          "finding_id": "exam-nltk-40d0bc1d-587",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-687",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 506
+          },
+          "finding_id": "exam-nltk-40d0bc1d-87",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1235
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1226
+          },
+          "finding_id": "exam-nltk-40d0bc1d-588",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-688",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 571
+          },
+          "finding_id": "exam-nltk-40d0bc1d-88",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1343
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1319
+          },
+          "finding_id": "exam-nltk-40d0bc1d-589",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-689",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 617
+          },
+          "finding_id": "exam-nltk-40d0bc1d-89",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1412
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1409
+          },
+          "finding_id": "exam-nltk-40d0bc1d-590",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-690",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 635
+          },
+          "finding_id": "exam-nltk-40d0bc1d-90",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1469
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1465
+          },
+          "finding_id": "exam-nltk-40d0bc1d-591",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-691",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 680
+          },
+          "finding_id": "exam-nltk-40d0bc1d-91",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1528
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1518
+          },
+          "finding_id": "exam-nltk-40d0bc1d-592",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 148
+          },
+          "finding_id": "exam-nltk-40d0bc1d-692",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-92",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1586
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1577
+          },
+          "finding_id": "exam-nltk-40d0bc1d-593",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-693",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 699
+          },
+          "finding_id": "exam-nltk-40d0bc1d-93",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1923
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1903
+          },
+          "finding_id": "exam-nltk-40d0bc1d-594",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-694",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 714
+          },
+          "finding_id": "exam-nltk-40d0bc1d-94",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1979
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 1969
+          },
+          "finding_id": "exam-nltk-40d0bc1d-595",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-695",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 726
+          },
+          "finding_id": "exam-nltk-40d0bc1d-95",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 2012
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 2005
+          },
+          "finding_id": "exam-nltk-40d0bc1d-596",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-696",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 730
+          },
+          "finding_id": "exam-nltk-40d0bc1d-96",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 2265
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 2240
+          },
+          "finding_id": "exam-nltk-40d0bc1d-597",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-697",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 744
+          },
+          "finding_id": "exam-nltk-40d0bc1d-97",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 2426
+          },
+          "entry_point": {
+            "file": "nltk/corpus/reader/wordnet.py",
+            "line": 2412
+          },
+          "finding_id": "exam-nltk-40d0bc1d-598",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-698",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 758
+          },
+          "finding_id": "exam-nltk-40d0bc1d-98",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/draw/util.py",
+            "line": 1870
+          },
+          "entry_point": {
+            "file": "nltk/draw/util.py",
+            "line": 1843
+          },
+          "finding_id": "exam-nltk-40d0bc1d-599",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-699",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 807
+          },
+          "finding_id": "exam-nltk-40d0bc1d-99",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/boxer.py",
+            "line": 212
+          },
+          "entry_point": {
+            "file": "nltk/sem/boxer.py",
+            "line": 200
+          },
+          "finding_id": "exam-nltk-40d0bc1d-600",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-700",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 828
+          },
+          "finding_id": "exam-nltk-40d0bc1d-100",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/boxer.py",
+            "line": 267
+          },
+          "entry_point": {
+            "file": "nltk/sem/boxer.py",
+            "line": 249
+          },
+          "finding_id": "exam-nltk-40d0bc1d-601",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-701",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-101",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/boxer.py",
+            "line": 271
+          },
+          "entry_point": {
+            "file": "nltk/sem/boxer.py",
+            "line": 249
+          },
+          "finding_id": "exam-nltk-40d0bc1d-602",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-702",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-102",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/boxer.py",
+            "line": 273
+          },
+          "entry_point": {
+            "file": "nltk/sem/boxer.py",
+            "line": 249
+          },
+          "finding_id": "exam-nltk-40d0bc1d-603",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-703",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 167
+          },
+          "finding_id": "exam-nltk-40d0bc1d-103",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/boxer.py",
+            "line": 274
+          },
+          "entry_point": {
+            "file": "nltk/sem/boxer.py",
+            "line": 249
+          },
+          "finding_id": "exam-nltk-40d0bc1d-604",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-704",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 177
+          },
+          "finding_id": "exam-nltk-40d0bc1d-104",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/boxer.py",
+            "line": 275
+          },
+          "entry_point": {
+            "file": "nltk/sem/boxer.py",
+            "line": 249
+          },
+          "finding_id": "exam-nltk-40d0bc1d-605",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-705",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 189
+          },
+          "finding_id": "exam-nltk-40d0bc1d-105",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 694
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 663
+          },
+          "finding_id": "exam-nltk-40d0bc1d-606",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-706",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-106",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 695
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 663
+          },
+          "finding_id": "exam-nltk-40d0bc1d-607",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-707",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 349
+          },
+          "finding_id": "exam-nltk-40d0bc1d-107",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 956
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 939
+          },
+          "finding_id": "exam-nltk-40d0bc1d-608",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-708",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 350
+          },
+          "finding_id": "exam-nltk-40d0bc1d-108",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 2258
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 2252
+          },
+          "finding_id": "exam-nltk-40d0bc1d-609",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-709",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 359
+          },
+          "finding_id": "exam-nltk-40d0bc1d-109",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 2279
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 2273
+          },
+          "finding_id": "exam-nltk-40d0bc1d-610",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-710",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 365
+          },
+          "finding_id": "exam-nltk-40d0bc1d-110",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 2540
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 2535
+          },
+          "finding_id": "exam-nltk-40d0bc1d-611",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-711",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 506
+          },
+          "finding_id": "exam-nltk-40d0bc1d-111",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 2542
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 2535
+          },
+          "finding_id": "exam-nltk-40d0bc1d-612",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-712",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 571
+          },
+          "finding_id": "exam-nltk-40d0bc1d-112",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/downloader.py",
+            "line": 2543
+          },
+          "entry_point": {
+            "file": "nltk/downloader.py",
+            "line": 2535
+          },
+          "finding_id": "exam-nltk-40d0bc1d-613",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-713",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 617
+          },
+          "finding_id": "exam-nltk-40d0bc1d-113",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 321
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 321
+          },
+          "finding_id": "exam-nltk-40d0bc1d-614",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 159
+          },
+          "finding_id": "exam-nltk-40d0bc1d-714",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 635
+          },
+          "finding_id": "exam-nltk-40d0bc1d-114",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 380
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 380
+          },
+          "finding_id": "exam-nltk-40d0bc1d-615",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-715",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 680
+          },
+          "finding_id": "exam-nltk-40d0bc1d-115",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 390
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 380
+          },
+          "finding_id": "exam-nltk-40d0bc1d-616",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-716",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-116",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 451
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 451
+          },
+          "finding_id": "exam-nltk-40d0bc1d-617",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-717",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 699
+          },
+          "finding_id": "exam-nltk-40d0bc1d-117",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 515
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 515
+          },
+          "finding_id": "exam-nltk-40d0bc1d-618",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-718",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 714
+          },
+          "finding_id": "exam-nltk-40d0bc1d-118",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 560
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 549
+          },
+          "finding_id": "exam-nltk-40d0bc1d-619",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-719",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 726
+          },
+          "finding_id": "exam-nltk-40d0bc1d-119",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 576
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 549
+          },
+          "finding_id": "exam-nltk-40d0bc1d-620",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-720",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 730
+          },
+          "finding_id": "exam-nltk-40d0bc1d-120",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 768
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 743
+          },
+          "finding_id": "exam-nltk-40d0bc1d-621",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-721",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 744
+          },
+          "finding_id": "exam-nltk-40d0bc1d-121",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 771
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 743
+          },
+          "finding_id": "exam-nltk-40d0bc1d-622",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-722",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 758
+          },
+          "finding_id": "exam-nltk-40d0bc1d-122",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 823
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 819
+          },
+          "finding_id": "exam-nltk-40d0bc1d-623",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-723",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 807
+          },
+          "finding_id": "exam-nltk-40d0bc1d-123",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 825
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 819
+          },
+          "finding_id": "exam-nltk-40d0bc1d-624",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-724",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 828
+          },
+          "finding_id": "exam-nltk-40d0bc1d-124",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/data.py",
+            "line": 997
+          },
+          "entry_point": {
+            "file": "nltk/data.py",
+            "line": 895
+          },
+          "finding_id": "exam-nltk-40d0bc1d-625",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-725",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-125",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/sem/drt.py",
+            "line": 96
+          },
+          "entry_point": {
+            "file": "nltk/sem/drt.py",
+            "line": 83
+          },
+          "finding_id": "exam-nltk-40d0bc1d-626",
+          "origin": "funccluster"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-726",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-126",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-727",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-127",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-728",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 167
+          },
+          "finding_id": "exam-nltk-40d0bc1d-128",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-729",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 177
+          },
+          "finding_id": "exam-nltk-40d0bc1d-129",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-730",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-130",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-731",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 349
+          },
+          "finding_id": "exam-nltk-40d0bc1d-131",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-732",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 350
+          },
+          "finding_id": "exam-nltk-40d0bc1d-132",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-733",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 359
+          },
+          "finding_id": "exam-nltk-40d0bc1d-133",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-734",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 365
+          },
+          "finding_id": "exam-nltk-40d0bc1d-134",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-735",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 506
+          },
+          "finding_id": "exam-nltk-40d0bc1d-135",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 254
+          },
+          "finding_id": "exam-nltk-40d0bc1d-736",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 571
+          },
+          "finding_id": "exam-nltk-40d0bc1d-136",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-737",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 617
+          },
+          "finding_id": "exam-nltk-40d0bc1d-137",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-738",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 635
+          },
+          "finding_id": "exam-nltk-40d0bc1d-138",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-739",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 680
+          },
+          "finding_id": "exam-nltk-40d0bc1d-139",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-740",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-140",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-741",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 699
+          },
+          "finding_id": "exam-nltk-40d0bc1d-141",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-742",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 714
+          },
+          "finding_id": "exam-nltk-40d0bc1d-142",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-743",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 726
+          },
+          "finding_id": "exam-nltk-40d0bc1d-143",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-744",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 730
+          },
+          "finding_id": "exam-nltk-40d0bc1d-144",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-745",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 744
+          },
+          "finding_id": "exam-nltk-40d0bc1d-145",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-746",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 758
+          },
+          "finding_id": "exam-nltk-40d0bc1d-146",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-747",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 807
+          },
+          "finding_id": "exam-nltk-40d0bc1d-147",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-748",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 828
+          },
+          "finding_id": "exam-nltk-40d0bc1d-148",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-749",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-149",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-750",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-150",
+          "origin": "samefile"
+        },
+        "reason": "candidate_sink_not_ast_confirmed",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-751",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-151",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-752",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 167
+          },
+          "finding_id": "exam-nltk-40d0bc1d-152",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-753",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 177
+          },
+          "finding_id": "exam-nltk-40d0bc1d-153",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2327
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-754",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 261
+          },
+          "finding_id": "exam-nltk-40d0bc1d-154",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2330
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-755",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 349
+          },
+          "finding_id": "exam-nltk-40d0bc1d-155",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1394
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-756",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 350
+          },
+          "finding_id": "exam-nltk-40d0bc1d-156",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1415
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-757",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 359
+          },
+          "finding_id": "exam-nltk-40d0bc1d-157",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chunkparser_app.py",
+            "line": 1430
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 257
+          },
+          "finding_id": "exam-nltk-40d0bc1d-758",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 365
+          },
+          "finding_id": "exam-nltk-40d0bc1d-158",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 41
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-759",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 506
+          },
+          "finding_id": "exam-nltk-40d0bc1d-159",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 68
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-760",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 571
+          },
+          "finding_id": "exam-nltk-40d0bc1d-160",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 93
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-761",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 617
+          },
+          "finding_id": "exam-nltk-40d0bc1d-161",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 110
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-762",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 635
+          },
+          "finding_id": "exam-nltk-40d0bc1d-162",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 213
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-763",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 680
+          },
+          "finding_id": "exam-nltk-40d0bc1d-163",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-764",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 691
+          },
+          "finding_id": "exam-nltk-40d0bc1d-164",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-765",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 699
+          },
+          "finding_id": "exam-nltk-40d0bc1d-165",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 265
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-766",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 714
+          },
+          "finding_id": "exam-nltk-40d0bc1d-166",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 696
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-767",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 726
+          },
+          "finding_id": "exam-nltk-40d0bc1d-167",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 932
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-768",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 730
+          },
+          "finding_id": "exam-nltk-40d0bc1d-168",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 933
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-769",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 744
+          },
+          "finding_id": "exam-nltk-40d0bc1d-169",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 798
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-770",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 758
+          },
+          "finding_id": "exam-nltk-40d0bc1d-170",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 815
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-771",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 807
+          },
+          "finding_id": "exam-nltk-40d0bc1d-171",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2272
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-772",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 224
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 828
+          },
+          "finding_id": "exam-nltk-40d0bc1d-172",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2295
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-773",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 81
+          },
+          "finding_id": "exam-nltk-40d0bc1d-173",
+          "origin": "samefile"
+        },
+        "reason": "no_static_callgraph_path",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2310
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-774",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 84
+          },
+          "finding_id": "exam-nltk-40d0bc1d-174",
+          "origin": "samefile"
+        },
+        "reason": "no_static_callgraph_path",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/chartparser_app.py",
+            "line": 2313
+          },
+          "entry_point": {
+            "file": "nltk/app/concordance_app.py",
+            "line": 260
+          },
+          "finding_id": "exam-nltk-40d0bc1d-775",
+          "origin": "crossfile"
+        },
+        "reason": "no_route_recognized_by_python_adapter",
+        "relation_status": "unknown"
+      },
+      {
+        "candidate": {
+          "critical_operation": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 227
+          },
+          "entry_point": {
+            "file": "nltk/app/wordnet_app.py",
+            "line": 162
+          },
+          "finding_id": "exam-nltk-40d0bc1d-175",
+          "origin": "samefile"
+        },
+        "reason": "candidate_entry_not_inside_http_route",
+        "relation_status": "unknown"
+      }
+    ],
+    "exploration_count": 395,
+    "exploration_reasons": {
+      "candidate_entry_not_inside_http_route": 156,
+      "candidate_sink_not_ast_confirmed": 12,
+      "no_route_recognized_by_python_adapter": 224,
+      "no_static_callgraph_path": 3
+    },
+    "generated_candidates": 0,
+    "kept_candidates": 1,
+    "max_generated_candidates": 0,
+    "output_candidates_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\vulngym_formal_retest_20261102\\post_run_relation_candidates.jsonl",
+    "output_candidates_sha256": "37ea5c2d6cdf5ff0729d75d151ac1602af1218d58937d14296dfb549c5fa01ce",
+    "output_file_count": 1,
+    "summary": {
+      "ast_sink_call_count": 24,
+      "counts": {
+        "duplicate_resolved_pair": 4,
+        "fallback_route_sink_candidates": 0,
+        "parse_unavailable": 0,
+        "python_recovered_route_sink_candidates": 0,
+        "recovered_route_sink_candidates": 0,
+        "resolved": 1,
+        "source_identity_mismatch": 0,
+        "unknown_call_path": 3,
+        "unknown_route": 380,
+        "unknown_sink": 12,
+        "unsupported_route_language": 0,
+        "unsupported_sink_language": 0
+      },
+      "exploration_candidate_count": 395,
+      "input_candidate_count": 400,
+      "parse_unavailable_files": [],
+      "parser": "source_project_python_callgraph",
+      "project_identity": "https://github.com/nltk/nltk",
+      "resolved_candidate_count": 1,
+      "route_entry_count": 2,
+      "route_parser_languages": [
+        "python"
+      ],
+      "route_sink_generation": {
+        "candidate_limit": 0,
+        "candidate_mode": "disabled",
+        "generated_candidate_count": 0,
+        "generated_candidate_counts_by_origin": {
+          "python_route_sink_empty_pool_fallback": 0,
+          "python_route_sink_recovery": 0,
+          "typescript_route_sink_empty_pool_fallback": 0,
+          "typescript_route_sink_recovery": 0
+        },
+        "search": {
+          "python": {
+            "identity_mismatch_count": 0,
+            "relation_pairs_examined": 0,
+            "route_count_available": 0,
+            "routes_considered": 0,
+            "search_truncated": false
+          },
+          "typescript": {}
+        },
+        "status": "disabled"
+      },
+      "schema_version": 1,
+      "sink_parser_languages": [
+        "python"
+      ],
+      "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "source_file_counts_by_extension": {
+        ".py": 369
+      },
+      "source_parse_errors": 0,
+      "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+      "source_truncated_files": 0,
+      "status": "available",
+      "typescript_adapter": {
+        "status": "not_used"
+      },
+      "unsupported_source_file_count": 0
+    }
+  },
+  "code_sha256": {
+    "src/vulnagent/analyzers/source/parser/source_project_parser.py": "e02641423d33451a8f4c440add9330ac9e455cba6c5d18d899895cec4bb92639",
+    "src/vulnagent/benchmark/endpoint_relations.py": "314956af99141511a36e59609e330f7404c478dafce8487864bb82866dff8ed6",
+    "src/vulnagent/research/program_model.py": "efeeea0d8347821390a5cc55eb7a2cecb948a66d5530064b21b9f536c1356b17"
+  },
+  "diagnostic_type": "offline_post_discovery_repeat_sample",
+  "discovery_integrity_audit": {
+    "blind_discovery_claim_valid": false,
+    "finding": "CourseExamRunner._build_public_advisory inferred an unauthorized remote shutdown/DoS class from HTTP protocol alone; that class is absent from task input.json.",
+    "ground_truth_files_opened_during_discovery": false,
+    "operator_knew_prior_candidate_pair_precision_before_relation_filter": true,
+    "quality_metric_eligible_as_fresh_or_blind_evidence": false,
+    "status": "not_blind_due_to_target_specific_prior",
+    "use": "Retain only as a contaminated repeated-sample diagnostic and code-path trace; do not use to claim autonomous quality or generalization."
+  },
+  "inputs": {
+    "candidate_count": 400,
+    "candidate_file": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-8f8f62f0-1a47-4174-a9bc-bb5a44f4c90b\\vulngym\\export\\findings.jsonl",
+    "candidate_file_sha256": "4537442bb3a80ef52c81611ef73ee46afb45ea97b62dda25a7e5d837b7bcf5a2",
+    "labels_consumed_by_relation_adapter": false,
+    "model_calls": 0,
+    "official_labels_read_before_filtering": false,
+    "operator_prior_aggregate_precision_known": true,
+    "runner_invocation": false,
+    "sink_patterns": [
+      "os\\._exit",
+      "os\\.kill\\b",
+      "os\\.abort",
+      "sys\\.exit\\b",
+      "subprocess\\.",
+      "os\\.system"
+    ],
+    "sink_patterns_source": "persisted discovery decision_trace static_sink_scan.knowledge_sinks",
+    "target_execution": false
+  },
+  "parent_run_id": "20261018T101141-c56581",
+  "run_id": "20261102T123123-b342e3",
+  "schema": "vulngym-post-run-relation-diagnostics/1",
+  "scoring": {
+    "after_relation": {
+      "candidate_pair_precision": {
+        "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates",
+        "denominator": 1,
+        "numerator": 1,
+        "status": "available",
+        "value": 1.0
+      },
+      "recall": {
+        "advisory_level": {
+          "denominator": 1,
+          "numerator": 1,
+          "value": 1.0
+        },
+        "entry_level": {
+          "denominator": 1,
+          "numerator": 1,
+          "value": 1.0
+        }
+      },
+      "selected_entry_count": 1,
+      "totals": {
+        "findings": 1,
+        "ground_truth_entries": 1,
+        "skipped_entries_line_zero": 0,
+        "usable_advisories": 1,
+        "usable_entries": 1
+      }
+    },
+    "baseline_before_relation": {
+      "advisory_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "candidate_pair_precision": {
+        "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates",
+        "denominator": 400,
+        "numerator": 6,
+        "status": "available",
+        "value": 0.015
+      },
+      "entry_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "findings": 400
+    },
+    "entries_sha256": "9ded65a097cceed1bf456fe2182f9f68a11e70e41f109d400ac722fcf4daedae",
+    "evaluator_sha256": "2939fb1054321584d06a5e77a5b53189d9fc90dbf319189426a9e598aaa0891d",
+    "interpretation": "The relation adapter itself consumed no evaluator labels, and the official scorer ran only after output finalization. However, candidates came from a discovery run later found to use a task-specific vulnerability-class prior; this repeated-sample result is contaminated and cannot establish unbiased precision improvement or generalization.",
+    "model_calls": 0,
+    "performed_after_candidate_output_finalized": true,
+    "report_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\vulngym_formal_retest_20261102\\post_run_relation_official_evaluation.json",
+    "report_sha256": "5730e57b7dd540ee3ef546a291a8abdcdae5368b1c02f3110bd45198b94bf8f8",
+    "scorer": "VulnGymOfficialEvaluator using repository-pinned official evaluator",
+    "status": "scored",
+    "target_execution": false
+  },
+  "source": {
+    "root": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym\\src\\nltk",
+    "tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6"
+  },
+  "target": {
+    "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+    "repo_url": "https://github.com/nltk/nltk"
+  },
+  "task_id": "task-8f8f62f0-1a47-4174-a9bc-bb5a44f4c90b"
+}

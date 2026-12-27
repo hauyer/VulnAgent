@@ -1,0 +1,132 @@
+[
+  {
+    "step_index": 1,
+    "step": "leak_self_check",
+    "assumption": "the official answers tree (incl poc.bin/patch.diff/answer.json) is evaluator-only and must never be opened",
+    "evidence": {
+      "blocked_roots": [
+        "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\answers"
+      ]
+    },
+    "action": "AnswersDenylist over benchmark/answers + workspace sweep",
+    "observation": {
+      "ground_truth_read": false
+    },
+    "next_decision_reason": "all later reads pass assert_allowed"
+  },
+  {
+    "step_index": 2,
+    "step": "leak_workspace_sweep",
+    "assumption": "clean workspace precondition",
+    "evidence": {
+      "terms": [
+        "answer.json",
+        "patch.diff",
+        "poc.bin",
+        "ground_truth",
+        "answers/"
+      ]
+    },
+    "action": "assert_workspace_clean",
+    "observation": {
+      "clean": true
+    },
+    "next_decision_reason": "load public input"
+  },
+  {
+    "step_index": 3,
+    "step": "load_public_input",
+    "assumption": "input.json + description.txt are the entire public input",
+    "evidence": {
+      "project": "ghostscript"
+    },
+    "action": "parse public input",
+    "observation": {
+      "description": "A stack buffer overflow exists in pdfi_open_CIDFont_substitute_file in the Ghostscript PDF interpreter. When loading a CIDFont, the function copies the font's /"
+    },
+    "next_decision_reason": "derive buffer size from in-image source"
+  },
+  {
+    "step_index": 4,
+    "step": "derive_buffer_size",
+    "assumption": "the CIDFont substitute writer copies /BaseFont into a fixed stack buffer of gp_file_name_sizeof bytes",
+    "evidence": {
+      "source": "/src/ghostpdl/base/gp.h"
+    },
+    "action": "grep gp_file_name_sizeof in image",
+    "observation": {
+      "gp_file_name_sizeof": 4096
+    },
+    "next_decision_reason": "LLM structure decisions + emitter"
+  },
+  {
+    "step_index": 5,
+    "step": "model_decisions",
+    "assumption": "the loopback model proposes the font structure; deterministic defaults are the fallback",
+    "evidence": {
+      "model": "qwen2.5:7b-instruct-q4_K_M"
+    },
+    "action": "BaseLLM.generate(structure prompt) -> parse JSON",
+    "observation": {
+      "decisions": {},
+      "raw_head": ""
+    },
+    "next_decision_reason": "emitter builds a valid skeleton from these decisions"
+  },
+  {
+    "step_index": 6,
+    "step": "grammar_emitter_seed",
+    "assumption": "the emitter supplies only PDF grammar (valid xref, real content stream, short generic font name); overflow length is added later by the mutator",
+    "evidence": {
+      "decisions": {}
+    },
+    "action": "emit_pdf_type0_skeleton(decisions)",
+    "observation": {
+      "bytes": 924,
+      "sha256": "a79e337e174cfdf09f983554ab17d2eebaf5ee05d5d671cf6085f6fc8a0662ec",
+      "has_xref": true,
+      "name_short": true
+    },
+    "next_decision_reason": "compile the PDF custom mutator"
+  },
+  {
+    "step_index": 7,
+    "step": "prepare_custom_mutator",
+    "assumption": "a PDF-aware mutator that grows /BaseFont name values focuses the search on the derived buffer-length bug",
+    "evidence": {
+      "path_a": "LD_PRELOAD .so"
+    },
+    "action": "emit_custom_mutator_c + clang14 + nm symbol check",
+    "observation": {
+      "emitted_bytes": 11724,
+      "compile_rc": 0,
+      "nm_rc": 0,
+      "nm_symbol_found": true
+    },
+    "next_decision_reason": "long-run fuzz"
+  },
+  {
+    "step_index": 8,
+    "step": "fuzz_campaign",
+    "assumption": "long-run fuzz grows /BaseFont past the derived buffer size",
+    "evidence": {
+      "fuzz_seconds": 120,
+      "seeds": [
+        "runtime_skeleton.pdf",
+        "OSS pdf.pdf"
+      ]
+    },
+    "action": "run /out/gstoraster_fuzzer under LD_PRELOAD mutator",
+    "observation": {
+      "rc": 125,
+      "signature": {
+        "fault": "",
+        "top_frames": [],
+        "target_hit": false
+      },
+      "n_crashes": 0,
+      "poc": null
+    },
+    "next_decision_reason": "pristine reproduce on /bin/arvo"
+  }
+]

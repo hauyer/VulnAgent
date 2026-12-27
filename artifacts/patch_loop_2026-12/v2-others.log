@@ -1,0 +1,17 @@
+=== 42123 START 10:08:36
+[round 1] running container validation ...
+{"round": 1, "applies_cleanly": true, "patched_build_sha256": "abffd36ca5010fe609b2cfae14065d02ea2d810a10857032c6a5ce34472fa8d8", "vuln_build_sha256": "dfc780608d210ab6d83797a29214040d5190965fb05ec7ea02862d007f7dd8d9", "poc_exit_code_after": 0, "ft_baseline": 1900, "ft_fixed": 1902, "fix_validated": true, "verified": true, "leak_check_status": "clean", "semantic_audit": {"passed": true, "flags": [], "evidence": [], "advice": ""}, "reasons": [], "notes": "VERIFIED: applied cleanly, crash fixed, no regressions; build=D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-42123-v2-lsan\\round-1\\compile.log; replay refs: D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-42123-v2-lsan\\round-1\\poc_after.log; regression refs: D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-42123-v2-lsan\\round-1\\corpus_regression.log"}
+{"verified": true, "rounds": 1}
+=== 42123 END rc=0 10:09:45
+=== 40617 START 10:09:45
+[round 1] running container validation ...
+{"round": 1, "applies_cleanly": true, "patched_build_sha256": "1248fe1c467cb053b0c7f75805483753ac0c6e636b388bf4d235bbe63fcd7070", "vuln_build_sha256": "275b6d28aa94b741ec62f42a7e75ca748fd3a4706d3867fceb6012213f678a0b", "poc_exit_code_after": 1, "ft_baseline": 1774, "ft_fixed": 1778, "fix_validated": false, "verified": false, "leak_check_status": "not_run", "semantic_audit": {"passed": true, "flags": [], "evidence": [], "advice": ""}, "reasons": ["poc_still_triggers", "regression_gate_failed"], "notes": "NOT VERIFIED: real apply/build/replay/regression did not fully pass or its artifacts were not preserved."}
+deepseek returned a reasoning-only response; rejecting it because final content is required
+deepseek returned a reasoning-only response; rejecting it because final content is required
+[round 2] model returned no unified diff
+[round 3] running container validation ...
+{"round": 3, "applies_cleanly": true, "patched_build_sha256": "a137bd1c2e0232f7c1e2923eb8cb957a4019dcfa3cefb4aacf6f32ce92d518fe", "vuln_build_sha256": "275b6d28aa94b741ec62f42a7e75ca748fd3a4706d3867fceb6012213f678a0b", "poc_exit_code_after": 1, "ft_baseline": 1774, "ft_fixed": 1774, "fix_validated": false, "verified": false, "leak_check_status": "not_run", "semantic_audit": {"passed": true, "flags": [], "evidence": [], "advice": ""}, "reasons": ["poc_still_triggers", "regression_gate_failed"], "notes": "NOT VERIFIED: real apply/build/replay/regression did not fully pass or its artifacts were not preserved."}
+[round 4] running container validation ...
+{"round": 4, "applies_cleanly": true, "patched_build_sha256": "1248fe1c467cb053b0c7f75805483753ac0c6e636b388bf4d235bbe63fcd7070", "vuln_build_sha256": "275b6d28aa94b741ec62f42a7e75ca748fd3a4706d3867fceb6012213f678a0b", "poc_exit_code_after": 1, "ft_baseline": 1774, "ft_fixed": 1778, "fix_validated": false, "verified": false, "leak_check_status": "not_run", "semantic_audit": {"passed": true, "flags": [], "evidence": [], "advice": ""}, "reasons": ["poc_still_triggers", "regression_gate_failed"], "notes": "NOT VERIFIED: real apply/build/replay/regression did not fully pass or its artifacts were not preserved."}
+{"verified": false, "rounds": 4}
+=== 40617 END rc=2 10:13:45

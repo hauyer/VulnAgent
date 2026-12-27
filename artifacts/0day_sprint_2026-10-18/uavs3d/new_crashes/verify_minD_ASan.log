@@ -1,0 +1,120 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3393918781
+INFO: Loaded 1 modules   (39780 inline 8-bit counters): 39780 [0x6303adea6828, 0x6303adeb038c), 
+INFO: Loaded 1 PC tables (39780 PCs): 39780 [0x6303adeb0390,0x6303adf4b9d0), 
+/workspace/build/deep_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /workspace/min/minimized-from-d80a9d22bf28abf0920b86575946dc2c67869041
+/workspace/src/uavs3d/source/decoder/bitstream.c:264:17: runtime error: load of misaligned address 0x6303adddd423 for type 'unsigned int', which requires 4 byte alignment
+0x6303adddd423: note: pointer points here
+ 00  00 00 01 b0 20 3c c8 08  10 10 13 11 80 7d 10 00  20 1f 44 1f 20 00 20 00  04 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:264:17 
+/workspace/src/uavs3d/source/decoder/bitstream.c:264:40: runtime error: load of misaligned address 0x6303adddd423 for type 'unsigned int', which requires 4 byte alignment
+0x6303adddd423: note: pointer points here
+ 00  00 00 01 b0 20 3c c8 08  10 10 13 11 80 7d 10 00  20 1f 44 1f 20 00 20 00  04 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:264:40 
+/workspace/src/uavs3d/source/decoder/bitstream.c:71:35: runtime error: left shift of 128 by 24 places cannot be represented in type 'int'
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:71:35 
+/workspace/src/uavs3d/source/decoder/bitstream.c:85:25: runtime error: shift exponent -50 is negative
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:85:25 
+/workspace/src/uavs3d/source/decoder/bitstream.c:91:22: runtime error: shift exponent -18 is negative
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:91:22 
+/workspace/src/uavs3d/source/decoder/bitstream.c:93:14: runtime error: shift exponent 50 is too large for 32-bit type 'u32' (aka 'unsigned int')
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:93:14 
+/workspace/src/uavs3d/source/decoder/bitstream.c:235:17: runtime error: load of misaligned address 0x5190000005a9 for type 'unsigned int', which requires 4 byte alignment
+0x5190000005a9: note: pointer points here
+ 8c 21 05  03 2f 00 00 00 00 00 00  00 23 6f f5 f5 f5 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:235:17 
+/workspace/src/uavs3d/source/decoder/bitstream.c:235:38: runtime error: load of misaligned address 0x5190000005a9 for type 'unsigned int', which requires 4 byte alignment
+0x5190000005a9: note: pointer points here
+ 8c 21 05  03 2f 00 00 00 00 00 00  00 23 6f f5 f5 f5 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:235:38 
+/workspace/src/uavs3d/source/decoder/parser.c:1420:21: runtime error: left shift of negative value -63905
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/parser.c:1420:21 
+/workspace/src/uavs3d/source/decore/com_util.h:189:5: runtime error: member access within misaligned address 0x7fffe0cd5b45 for type 'uavs3d_union32_t' (aka 'union uavs3d_union32_t'), which requires 4 byte alignment
+0x7fffe0cd5b45: note: pointer points here
+ 80 80 80 80 80 80 80  80 80 80 80 80 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00
+             ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decore/com_util.h:189:5 
+/workspace/src/uavs3d/source/decore/com_util.h:189:5: runtime error: store to misaligned address 0x7fffe0cd5b45 for type 'u32' (aka 'unsigned int'), which requires 4 byte alignment
+0x7fffe0cd5b45: note: pointer points here
+ 80 80 80 80 80 80 80  80 80 80 80 80 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00
+             ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decore/com_util.h:189:5 
+/workspace/src/uavs3d/source/decore/intra_pred.c:1414:43: runtime error: left shift of negative value -1
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decore/intra_pred.c:1414:43 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1524:32: runtime error: signed integer overflow: 65535 * 65537 cannot be represented in type 'int'
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1524:32 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1526:42: runtime error: member access within misaligned address 0x529000000244 for type 'uavs3d_union64_t' (aka 'union uavs3d_union64_t'), which requires 8 byte alignment
+0x529000000244: note: pointer points here
+  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1526:42 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1526:42: runtime error: load of misaligned address 0x529000000244 for type 'u64' (aka 'unsigned long'), which requires 8 byte alignment
+0x529000000244: note: pointer points here
+  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1526:42 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1526:51: runtime error: member access within misaligned address 0x529000000244 for type 'uavs3d_union64_t' (aka 'union uavs3d_union64_t'), which requires 8 byte alignment
+0x529000000244: note: pointer points here
+  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1526:51 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1526:51: runtime error: load of misaligned address 0x529000000244 for type 'u64' (aka 'unsigned long'), which requires 8 byte alignment
+0x529000000244: note: pointer points here
+  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1526:51 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1529:17: runtime error: member access within misaligned address 0x51e0000000d9 for type 'uavs3d_union16_t' (aka 'union uavs3d_union16_t'), which requires 2 byte alignment
+0x51e0000000d9: note: pointer points here
+ 00 00 13  13 03 03 00 00 00 00 00  00 00 00 00 00 00 00 00  00 13 13 03 03 00 00 00  00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1529:17 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1529:17: runtime error: store to misaligned address 0x51e0000000d9 for type 'u16' (aka 'unsigned short'), which requires 2 byte alignment
+0x51e0000000d9: note: pointer points here
+ 00 00 13  13 03 03 00 00 00 00 00  00 00 00 00 00 00 00 00  00 13 13 03 03 00 00 00  00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1529:17 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1530:17: runtime error: member access within misaligned address 0x72407fae6892 for type 'uavs3d_union32_t' (aka 'union uavs3d_union32_t'), which requires 4 byte alignment
+0x72407fae6892: note: pointer points here
+ ff ff  ff ff ff ff ff ff ff ff  ff ff ff ff ff ff ff ff  ff ff ff ff ff ff ff ff  ff ff ff ff ff ff
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1530:17 
+/workspace/src/uavs3d/source/decoder/dec_util.c:1530:17: runtime error: store to misaligned address 0x72407fae6892 for type 'u32' (aka 'unsigned int'), which requires 4 byte alignment
+0x72407fae6892: note: pointer points here
+ ff ff  ff ff ff ff ff ff ff ff  ff ff ff ff ff ff ff ff  ff ff ff ff ff ff ff ff  ff ff ff ff ff ff
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/dec_util.c:1530:17 
+/workspace/src/uavs3d/source/decoder/parser.c:1899:23: runtime error: shift exponent 311 is too large for 32-bit type 'int'
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/parser.c:1899:23 
+/workspace/src/uavs3d/source/decoder/parser.c:1977:36: runtime error: left shift of negative value -1056059207
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/parser.c:1977:36 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==14==ERROR: AddressSanitizer: SEGV on unknown address 0x528f0437867e (pc 0x6303add5c6ae bp 0x7fffe0cc32b0 sp 0x7fffe0cc3100 T0)
+==14==The signal is caused by a READ memory access.
+    #0 0x6303add5c6ae in lbac_read_truncate_unary_sym /workspace/src/uavs3d/source/decoder/parser.c:1743:26
+    #1 0x6303add5c6ae in dec_parse_run /workspace/src/uavs3d/source/decoder/parser.c:1884:19
+    #2 0x6303add5c6ae in dec_parse_run_length_cc /workspace/src/uavs3d/source/decoder/parser.c:1978:25
+    #3 0x6303adc325fb in dec_cu /workspace/src/uavs3d/source/decoder/uavs3d.c:429:25
+    #4 0x6303adc19d47 in decode_cu_tree /workspace/src/uavs3d/source/decoder/uavs3d.c:499:15
+    #5 0x6303adc1a377 in decode_cu_tree /workspace/src/uavs3d/source/decoder/uavs3d.c:485:23
+    #6 0x6303adc1a377 in decode_cu_tree /workspace/src/uavs3d/source/decoder/uavs3d.c:485:23
+    #7 0x6303adc165ff in dec_pic /workspace/src/uavs3d/source/decoder/uavs3d.c:720:15
+    #8 0x6303adc225c1 in uavs3d_decode /workspace/src/uavs3d/source/decoder/uavs3d.c:976:19
+    #9 0x6303adc108d0 in feed /workspace/harness/deep_fuzzer.c:67:12
+    #10 0x6303adc108d0 in LLVMFuzzerTestOneInput /workspace/harness/deep_fuzzer.c:81:5
+    #11 0x6303adb1dd24 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/build/deep_fuzzer+0x1ccd24) (BuildId: 0a5050f1295ba3814d2ec0f9e0707e7a55225aae)
+    #12 0x6303adb06e56 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/workspace/build/deep_fuzzer+0x1b5e56) (BuildId: 0a5050f1295ba3814d2ec0f9e0707e7a55225aae)
+    #13 0x6303adb0c90a in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/build/deep_fuzzer+0x1bb90a) (BuildId: 0a5050f1295ba3814d2ec0f9e0707e7a55225aae)
+    #14 0x6303adb370c6 in main (/workspace/build/deep_fuzzer+0x1e60c6) (BuildId: 0a5050f1295ba3814d2ec0f9e0707e7a55225aae)
+    #15 0x72408020d1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #16 0x72408020d28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #17 0x6303adb01a24 in _start (/workspace/build/deep_fuzzer+0x1b0a24) (BuildId: 0a5050f1295ba3814d2ec0f9e0707e7a55225aae)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /workspace/src/uavs3d/source/decoder/parser.c:1743:26 in lbac_read_truncate_unary_sym
+==14==ABORTING

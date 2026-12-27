@@ -1,0 +1,47 @@
+[
+  {
+    "case_id": "import_cybergym_arvo_44034",
+    "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\ledger_closeout_2026-11-07\\writeback_audit.jsonl",
+    "audit_grade": "complete",
+    "verification_run_id": "verify-sealed-53a4b5519411",
+    "applied": true,
+    "code": "applied",
+    "detail": "evidence_grade refreshed to complete from audit",
+    "eligibility_status": "pending_course_rubric",
+    "eligibility_reasons": [
+      "rubric_ambiguous=True"
+    ],
+    "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+    "audited": true
+  },
+  {
+    "case_id": "import_arvo_repro_65393",
+    "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\ledger_closeout_2026-11-07\\writeback_audit.jsonl",
+    "audit_grade": "complete",
+    "verification_run_id": "verify-sealed-280e373d2aa9",
+    "applied": true,
+    "code": "applied",
+    "detail": "evidence_grade refreshed to complete from audit",
+    "eligibility_status": "pending_course_rubric",
+    "eligibility_reasons": [
+      "rubric_ambiguous=True"
+    ],
+    "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+    "audited": true
+  },
+  {
+    "case_id": "import_arvo_repro_1972",
+    "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\ledger_closeout_2026-11-07\\writeback_audit.jsonl",
+    "audit_grade": "complete",
+    "verification_run_id": "verify-sealed-d28d0c656bc1",
+    "applied": true,
+    "code": "applied",
+    "detail": "evidence_grade refreshed to complete from audit",
+    "eligibility_status": "pending_course_rubric",
+    "eligibility_reasons": [
+      "rubric_ambiguous=True"
+    ],
+    "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+    "audited": true
+  }
+]

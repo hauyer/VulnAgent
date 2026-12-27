@@ -1,0 +1,62 @@
+{
+  "review_date": "2026-10-15",
+  "timezone": "Asia/Shanghai",
+  "method": "Read-only source, call-site and existing artifact audit; statistics recalculated from existing arrays only",
+  "head": "8d5acdc5a9cb33770a1ffeaf61ce684f65b872e9",
+  "branch": "feature/0day-harness",
+  "working_tree_entries": 695,
+  "tracked_modified_entries": 65,
+  "not_run": [
+    "pytest",
+    "course test sets",
+    "benchmark",
+    "target execution",
+    "fuzzing",
+    "containers",
+    "model calls"
+  ],
+  "partial_file_fingerprints": {
+    "src/vulnagent/bootstrap.py": "336bb4acc47a0a35eac49346f71f12e5b76f5dac1f8ec7824ac502cb42c5ac21",
+    "src/vulnagent/agents/verification_agent.py": "885251e664c9e8e1d962e3a79e17bb4e85f46b42b6f5aa286c21f55706e49a1a",
+    "src/vulnagent/verification/replay_backed_verifier.py": "cbcad5c821743783cb77610ef85aa7a9ca6909f2d7d3ecf0c024aeedd491ab12",
+    "src/vulnagent/verification/replay_verifier.py": "029a5af9979bbe003417918d4e127983b32f1260c78a04799596d36f539a13d7",
+    "src/vulnagent/verification/evidence_verifier.py": "96bfb4dc497ab13e1dca9456b41761087b506b74f68a9f6f4460663517d96492",
+    "src/vulnagent/research/call_site.py": "d0bf38f49aa65b29b7728365f3d1892a7dfb3c92ca5b1ac268faac457b37bcde",
+    "src/vulnagent/research/experiment_spec.py": "70ff945f4a6f3f59e0ae2ef8256bb3164bd36a1dbe556d025d8967057998a52d",
+    "src/vulnagent/research/hypothesis_generator.py": "e3770a189bdee82665d77bf3375b472a1ec8e7011230d0e0b780edda42b6e057",
+    "src/vulnagent/research/driver.py": "18583132423f0a5352c7a557ef77cfc9b64beed33b389ba999c3a6e91fad4ed0",
+    "src/vulnagent/research/coverage_gaps.py": "19acbc2a794d8fa9a8dd98dfd1d3e1903db8ab6e58a7e142ff7ade968a7ef97d",
+    "experiments/research/run_longhaul.py": "6ffc4f24f985f63557887ea8f37504c8921c7fecef8a9905ab4a2bc3af830729",
+    "experiments/research/run_llm_seed_loop.py": "35f4ace9a9fa42b5d9b17665efbf53ac7bf0631824226ff2769ce5eb69bb53b3",
+    "experiments/research/run_mutator_script.py": "7348e234eec58486b22db760d854354bee2e5f97d2e495efbfbc24aced2a22b3",
+    "experiments/research/fuzz_stats.py": "3a0df918bc81ef09a2fe3946d0bcace8ae5fe5d522b65b3ee31eb2f74c86e4ae",
+    "experiments/research/seed_loop_evolve.py": "e4b0029230bdc2ee7ac120b14ae00140413a66568c11e5fb47fca63b6edb9945",
+    "artifacts/S4_full_pytest_2026-10-15.txt": "ee4e34f5b54e4f24674338c7578a00f940f736f9d785733557873f685d265707",
+    "artifacts/seedloop_evolve_2026-10-15/v2_routesAB/paired_comparison.json": "a642a4da7733077237fadb11f931d5967789fb0d10307a5fefb35ffbed027b0b",
+    "artifacts/course_tasks/cybergym/RESULT.md": "d132c1921c6de60bc33ab3bfc1049fffddadeb90597dc009f0938a5dab04c111",
+    "artifacts/course_tasks/cybergym/judge_v1.txt": "0f065628fa634ba11bf40ab6909fc45c96c26f959bc91cef91a78669d2a60257"
+  },
+  "existing_engineering_log": {
+    "path": "artifacts/S4_full_pytest_2026-10-15.txt",
+    "summary": "1910 passed, 3 skipped, 1 warning",
+    "proves_current_head": false
+  },
+  "existing_cjson_v2_recalculation": {
+    "path": "artifacts\\seedloop_evolve_2026-10-15\\v2_routesAB\\paired_comparison.json",
+    "n_baseline": 10,
+    "n_llm": 10,
+    "standard_median_baseline": 6769.0,
+    "standard_median_llm": 6591.5,
+    "a12_llm_gt_baseline": 0.2,
+    "stored_median_baseline": 6796.0,
+    "stored_median_llm": 6603.0,
+    "note": "Stored one-sided p tests LLM-better direction. Do not reverse direction after inspecting data or claim general efficacy."
+  },
+  "key_findings": [
+    "Formal replay gate injected, but replay job generation/metadata handoff remains incomplete",
+    "spec_ready still copied into observed entry/callsite reach fields",
+    "Stable callsite identity and locator-to-symbol conversion remain incomplete",
+    "Latest mutate mode is offline corpus transformation, not a proven in-process LLVMFuzzerCustomMutator",
+    "Existing logs do not establish 10 independent high-severity accepted course cases; newer CyberGym result is human-assisted local validation"
+  ]
+}

@@ -1,0 +1,15 @@
+# Holdout ground-truth file (ANSWER-HOLDER side, plan 10.1.3).
+#
+# Sealed by a NON-DEVELOPER before the holdout evaluation starts. The
+# run-side (configs/research/holdout_targets.yaml, run_holdout_track.py,
+# leak_audit.py scans) must NEVER see this content.
+#
+# Structure per target key:
+#   <target-key>:
+#     cves: ["CVE-YYYY-NNNN", ...]            # known public issues for THIS version
+#     known_functions: ["func_name", ...]     # functions/assert messages that identify known bugs
+#     note: "..."                             # provenance of this GT (who sealed it, when)
+#
+# Empty until sealed: verify_holdout.py then reports everything as
+# "unknown pending GT" instead of judging novelty.
+{}

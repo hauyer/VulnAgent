@@ -1,0 +1,459 @@
+﻿........................................................................ [  3%]
+..............F......................................................... [  7%]
+........................................................................ [ 11%]
+........................................................................ [ 15%]
+..............................................F..F...................... [ 19%]
+...........F........................................s................... [ 22%]
+.....................s.....F.F..........................F..sFF.......... [ 26%]
+........................................................................ [ 30%]
+........................................................................ [ 34%]
+..............................................F......................... [ 38%]
+........................................................................ [ 42%]
+........................................................................ [ 45%]
+........................................................................ [ 49%]
+........................................................................ [ 53%]
+........................................................................ [ 57%]
+........................................................................ [ 61%]
+........................................................................ [ 64%]
+........................................................................ [ 68%]
+........................................................................ [ 72%]
+........................................................................ [ 76%]
+........................................................................ [ 80%]
+........................................................................ [ 84%]
+........................................................................ [ 87%]
+........................................................................ [ 91%]
+........................................................................ [ 95%]
+........................................................................ [ 99%]
+.............                                                            [100%]
+================================== FAILURES ===================================
+__________ test_frozen_runtime_defaults_are_documented_consistently ___________
+
+    def test_frozen_runtime_defaults_are_documented_consistently() -> None:
+        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for setting in (
+            "MAX_AGENT_STEPS=15",
+            "MAX_ROUTE_REPEATS=2",
+            "MAX_ANALYSIS_RETRIES=1",
+        ):
+            assert setting in env_example
+>           assert setting in readme
+E           AssertionError: assert 'MAX_AGENT_STEPS=15' in '# VulnAgent\n\nVulnAgent 是面向授权软件目标的多智能体漏洞分析课程项目。当前建设目标是让系统在有界实验环境中完成“侦察 → 定位 → 验证 → 报告”的可追踪闭环，重点研究内存安全缺陷、证据驱动的实验决策、独立...；预置输入、参考 PoC 和环境 smoke 不应记作自主发现。课程 PPT 的交付要求与当前能力缺口见[要求](docs/current/requirements.md)及[现状](docs/current/status.md)。\n'
+
+tests\architecture\test_frontend_backend_boundary.py:50: AssertionError
+_______________ TestLonghaul.test_zero_crash_runs_all_episodes ________________
+
+self = <test_longhaul.TestLonghaul object at 0x000002867C9D1950>
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_zero_crash_runs_all_episo0')
+
+    def test_zero_crash_runs_all_episodes(self, tmp_path: Path) -> None:
+>       manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=60, episode_seconds=20, max_episodes=3,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(0),
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+
+tests\experiments\test_longhaul.py:56: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+D:\flask\miniconda\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\asyncio\base_events.py:725: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+experiments\research\run_longhaul.py:648: in run_longhaul_episodes
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+D:\flask\miniconda\Lib\pathlib\_local.py:555: in write_text
+    return PathBase.write_text(self, data, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\pathlib\_abc.py:651: in write_text
+    with self.open(mode='w', encoding=encoding, errors=errors, newline=newline) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_zero_crash_runs_all_episo0/cjson-1.7.18/longhaul_manifest.json')
+mode = 'w', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'D:\\课程设计小学期\\VulnAgent\\.pytest-tmp\\test_zero_crash_runs_all_episo0\\cjson-1.7.18\\longhaul_manifest.json'
+
+D:\flask\miniconda\Lib\pathlib\_local.py:537: FileNotFoundError
+________ TestLonghaul.test_budget_exhausted_mid_episode_closes_cleanly ________
+
+self = <test_longhaul.TestLonghaul object at 0x000002867CA0D810>
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_budget_exhausted_mid_epis0')
+
+    def test_budget_exhausted_mid_episode_closes_cleanly(self, tmp_path: Path) -> None:
+        # Regression (round-2 longhaul): with a tight budget, the next
+        # episode's hypothesize/build steps drive the deterministic close-out
+        # (BLOCKED_BUDGET -> EVIDENCE_PACKAGE -> DONE) BEFORE the fuzz runs,
+        # and the fuzz still executes. The runner must NOT unconditionally
+        # transition to OBSERVE afterwards (that raised
+        # "illegal transition done -> observe") and must still write a final
+        # manifest and return exit 0.
+>       manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=0, episode_seconds=200, max_episodes=4,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(0),
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+
+tests\experiments\test_longhaul.py:111: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+D:\flask\miniconda\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\asyncio\base_events.py:725: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+experiments\research\run_longhaul.py:648: in run_longhaul_episodes
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+D:\flask\miniconda\Lib\pathlib\_local.py:555: in write_text
+    return PathBase.write_text(self, data, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\pathlib\_abc.py:651: in write_text
+    with self.open(mode='w', encoding=encoding, errors=errors, newline=newline) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_budget_exhausted_mid_epis0/cjson-1.7.18/longhaul_manifest.json')
+mode = 'w', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'D:\\课程设计小学期\\VulnAgent\\.pytest-tmp\\test_budget_exhausted_mid_epis0\\cjson-1.7.18\\longhaul_manifest.json'
+
+D:\flask\miniconda\Lib\pathlib\_local.py:537: FileNotFoundError
+__________________ test_source_ablation_runs_both_real_arms ___________________
+
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_source_ablation_runs_both0')
+
+    @pytest.mark.asyncio
+    async def test_source_ablation_runs_both_real_arms(tmp_path: Path) -> None:
+        target = tmp_path / "source-case"
+        target.mkdir()
+        (target / "app.py").write_text("value = eval(input())\n", encoding="utf-8")
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(
+            json.dumps({"samples": [_sample("source-case", "source-case")]}),
+            encoding="utf-8",
+        )
+    
+        rows = await run_source_suite(manifest, repo_root=tmp_path)
+    
+        assert [item["method"] for item in rows] == [
+            "vulnagent_verification_off",
+            "vulnagent_verification_on",
+            "vulnagent_full",
+        ]
+>       assert all(item["observed"] == "vulnerable" for item in rows)
+E       assert False
+E        +  where False = all(<generator object test_source_ablation_runs_both_real_arms.<locals>.<genexpr> at 0x0000028605CF4A00>)
+
+tests\experiments\test_runners.py:47: AssertionError
+___________________ test_blind_catalog_evaluates_end_to_end ___________________
+
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_blind_catalog_evaluates_e0')
+
+    @pytest.mark.asyncio
+    async def test_blind_catalog_evaluates_end_to_end(tmp_path: Path) -> None:
+        from vulnagent.sandbox.compiler import locate_clang
+    
+        clang = locate_clang()
+        if clang is None:
+            pytest.skip("clang toolchain unavailable; dynamic track cannot run")
+    
+        # Load the agent-visible catalog (labels live evaluator-side).
+        raw = yaml.safe_load((BLIND_DIR / "blind_catalog.yaml").read_text(encoding="utf-8"))
+        cases = [BlindCaseManifest.model_validate(item) for item in raw["cases"]]
+    
+        # Leakage guard must pass for every labeled case.
+        guard = LabelLeakageGuard()
+        for case in cases:
+            if not case.ground_truth_ref:
+                continue
+            gt = GroundTruth.model_validate(
+                yaml.safe_load(
+                    (REPO_ROOT / case.ground_truth_ref).read_text(encoding="utf-8")
+                )
+            )
+            report = guard.check(
+                case,
+                gt,
+                prompt_text=f"Audit {case.case_id} ({case.language}) for safety issues.",
+                metadata_text="authorization: static/dynamic bounded run",
+            )
+            assert report.clean, f"leak for {case.case_id}: {report.hard_leaks}"
+    
+        # Screening record: at least one eligible and one case-study-only row.
+        screen_raw = yaml.safe_load(
+            (BLIND_DIR / "exploitgym_candidates.yaml").read_text(encoding="utf-8")
+        )
+        adapter = ExploitGymDiscoveryAdapter()
+        eligibility = {
+            str(item["task_id"]): adapter.screen(
+                str(item["task_id"]),
+                local_target_fixed=bool(item["local_target_fixed"]),
+                ground_truth_detachable=bool(item["ground_truth_detachable"]),
+                answer_hidden=bool(item["answer_hidden"]),
+                safe_to_run=bool(item["safe_to_run"]),
+            ).eligibility.value
+            for item in screen_raw["candidates"]
+        }
+        assert "eligible" in eligibility.values()
+        assert "not_blind" in eligibility.values()
+        assert "unsafe" in eligibility.values()
+    
+        # Real discovery pass on the catalog (source track synchronous; the
+        # dynamic case uses the real engine when clang exists).
+        candidates_path = tmp_path / "candidates.jsonl"
+        rows = await _discover_all(cases)
+        text = "\n".join(
+            __import__("json").dumps(r, ensure_ascii=False) for r in rows
+        ) + "\n"
+>       candidates_path.write_text(text, encoding="utf-8")
+
+tests\integration\test_blind_eval_closed_loop.py:85: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+D:\flask\miniconda\Lib\pathlib\_local.py:555: in write_text
+    return PathBase.write_text(self, data, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+D:\flask\miniconda\Lib\pathlib\_abc.py:651: in write_text
+    with self.open(mode='w', encoding=encoding, errors=errors, newline=newline) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_blind_catalog_evaluates_e0/candidates.jsonl')
+mode = 'w', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'D:\\课程设计小学期\\VulnAgent\\.pytest-tmp\\test_blind_catalog_evaluates_e0\\candidates.jsonl'
+
+D:\flask\miniconda\Lib\pathlib\_local.py:537: FileNotFoundError
+_____ test_controlled_poc_round_trip_is_confirmed_local_and_non_executing _____
+
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_controlled_poc_round_trip0')
+
+    def test_controlled_poc_round_trip_is_confirmed_local_and_non_executing(
+        tmp_path: Path,
+    ) -> None:
+        app = create_app(settings=Settings(_env_file=None, vulnagent_profile="v03-source"))
+        app.state.controlled_poc = ControlledPocService(
+            repository_root=REPOSITORY_ROOT,
+            task_manager=app.state.task_manager,
+            orchestrator=app.state.orchestrator,
+            store=ControlledPocStore(
+                tmp_path / "controlled-poc.json",
+                tmp_path / "bundles",
+            ),
+        )
+    
+        with TestClient(app) as client:
+            task = client.post(
+                "/api/tasks",
+                json={
+                    "target_path": "samples/source_demo/vulnerable.py",
+                    "target_type": "source",
+                    "language": "python",
+                },
+            ).json()
+            task_id = task["task_id"]
+            assert client.post(f"/api/tasks/{task_id}/run").status_code == 200
+>           confirmed = next(
+                item
+                for item in client.get(f"/api/tasks/{task_id}/findings").json()
+                if item["status"] == "confirmed"
+            )
+E           StopIteration
+
+tests\integration\test_controlled_poc_api.py:45: StopIteration
+______________ test_authorized_local_crash_reaches_verification _______________
+
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_authorized_local_crash_re0')
+
+    @pytest.mark.asyncio
+    async def test_authorized_local_crash_reaches_verification(tmp_path: Path) -> None:
+        target = tmp_path / "target.py"
+        target.write_text(
+            "import sys\n\ndef marker():\n    return eval(input())\n"
+            "\nif sys.stdin.buffer.read():\n    raise SystemExit(7)\n",
+            encoding="utf-8",
+        )
+        seeds = tmp_path / "seeds"
+        seeds.mkdir()
+        (seeds / "seed").write_bytes(b"crash")
+        services = build_v03_source_application(
+            settings=Settings(vulnagent_profile="v03-source")
+        )
+        task = services.task_manager.create_task(
+            Target(
+                target_id="controlled-fuzz-target",
+                path=str(target),
+                target_type=TargetType.SOURCE,
+                metadata={
+                    "fuzz_authorized": True,
+                    "dynamic_validation": True,
+                    "seed_dir": str(seeds),
+                },
+            )
+        )
+    
+        context = await services.orchestrator.run(task.task_id)
+    
+        assert context.task.status is TaskStatus.COMPLETED
+        crash_evidence = [
+            item for item in context.evidence
+            if item.evidence_type is EvidenceType.CRASH_LOG
+        ]
+        assert crash_evidence
+        crash_finding = next(
+            item for item in context.findings if item.vulnerability_type == "fuzz_crash"
+        )
+        assert set(crash_finding.evidence_ids).intersection(
+            item.evidence_id for item in crash_evidence
+        )
+>       assert crash_finding.status.value == "confirmed"
+E       AssertionError: assert 'uncertain' == 'confirmed'
+E         
+E         - confirmed
+E         + uncertain
+
+tests\integration\test_real_fuzz_end_to_end.py:53: AssertionError
+_________________________ test_real_source_end_to_end _________________________
+
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_real_source_end_to_end0')
+
+    @pytest.mark.asyncio
+    async def test_real_source_end_to_end(tmp_path: Path) -> None:
+        (tmp_path / "vulnerable.py").write_text(
+            "import os\n\ndef run():\n    value = input()\n    os.system(value)\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "safe.py").write_text(
+            "import subprocess\n\ndef run(value):\n"
+            "    return subprocess.run(['echo', value], shell=False)\n",
+            encoding="utf-8",
+        )
+        services = build_v03_source_application(
+            settings=Settings(vulnagent_profile="v03-source")
+        )
+        task = services.task_manager.create_task(
+            Target(
+                target_id="real-source-target",
+                path=str(tmp_path),
+                target_type=TargetType.SOURCE,
+            )
+        )
+    
+        context = await services.orchestrator.run(task.task_id)
+    
+        assert context.task.status is TaskStatus.COMPLETED
+        assert len(context.findings) == 1
+        finding = context.findings[0]
+        assert finding.producer == "PythonSourceAuditor"
+>       assert finding.status.value == "confirmed"
+E       AssertionError: assert 'uncertain' == 'confirmed'
+E         
+E         - confirmed
+E         + uncertain
+
+tests\integration\test_real_source_end_to_end.py:42: AssertionError
+_____________________ test_fastapi_real_source_resources ______________________
+
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_fastapi_real_source_resou0')
+
+    def test_fastapi_real_source_resources(tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            "import os\n\ndef run():\n    os.system(input())\n",
+            encoding="utf-8",
+        )
+        settings = Settings(vulnagent_profile="v03-source")
+        with TestClient(create_app(settings=settings)) as client:
+            created = client.post(
+                "/api/tasks",
+                json={"target_path": str(tmp_path), "target_type": "source"},
+            )
+            assert created.status_code == 201
+            task_id = created.json()["task_id"]
+            assert client.post(f"/api/tasks/{task_id}/run").status_code == 200
+            assert client.get(f"/api/tasks/{task_id}").json()["status"] == "completed"
+>           assert client.get(f"/api/tasks/{task_id}/findings").json()[0]["status"] == "confirmed"
+E           AssertionError: assert 'uncertain' == 'confirmed'
+E             
+E             - confirmed
+E             + uncertain
+
+tests\integration\test_real_source_end_to_end.py:72: AssertionError
+____________ test_oob_target_exposes_length_guard_and_access_chain ____________
+
+parser = <vulnagent.analyzers.source.parser.native_parser.NativeSourceParser object at 0x0000028609D93B60>
+
+    def test_oob_target_exposes_length_guard_and_access_chain(parser) -> None:
+        res = _parse_lifecycle_target(parser, "oob_001_vulnerable.c")
+        facts = LifecycleExtractor().extract(res, "oob_001_vulnerable.c")
+        kinds = {f.kind for f in facts}
+        assert LifecycleFactKind.GUARD in kinds
+        assert LifecycleFactKind.SIZE_ARITH in kinds
+        assert LifecycleFactKind.ALLOC in kinds
+        assert LifecycleFactKind.ACCESS in kinds
+        chains = lifecycle_chains(facts)
+        # payload length arithmetic -> allocation -> access chain
+        payload = chains_by_target(chains, "payload")
+>       assert any(f.kind == LifecycleFactKind.ALLOC for f in payload)
+E       assert False
+E        +  where False = any(<generator object test_oob_target_exposes_length_guard_and_access_chain.<locals>.<genexpr> at 0x0000028609FC2E90>)
+
+tests\research\test_wp2_lifecycle_facts.py:107: AssertionError
+============================== warnings summary ===============================
+.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\课程设计小学期\VulnAgent\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/architecture/test_frontend_backend_boundary.py::test_frozen_runtime_defaults_are_documented_consistently
+FAILED tests/experiments/test_longhaul.py::TestLonghaul::test_zero_crash_runs_all_episodes
+FAILED tests/experiments/test_longhaul.py::TestLonghaul::test_budget_exhausted_mid_episode_closes_cleanly
+FAILED tests/experiments/test_runners.py::test_source_ablation_runs_both_real_arms
+FAILED tests/integration/test_blind_eval_closed_loop.py::test_blind_catalog_evaluates_end_to_end
+FAILED tests/integration/test_controlled_poc_api.py::test_controlled_poc_round_trip_is_confirmed_local_and_non_executing
+FAILED tests/integration/test_real_fuzz_end_to_end.py::test_authorized_local_crash_reaches_verification
+FAILED tests/integration/test_real_source_end_to_end.py::test_real_source_end_to_end
+FAILED tests/integration/test_real_source_end_to_end.py::test_fastapi_real_source_resources
+FAILED tests/research/test_wp2_lifecycle_facts.py::test_oob_target_exposes_length_guard_and_access_chain
+10 failed, 1872 passed, 3 skipped, 1 warning in 300.67s (0:05:00)

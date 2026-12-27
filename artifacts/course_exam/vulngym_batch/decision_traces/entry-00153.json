@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00153",
+    "report_id": "GHSA-9379-MWVR-7WXX",
+    "project": "NVIDIA NeMo",
+    "vuln_title": "NVIDIA NeMo pickle 不可信数据反序列化远程代码执行漏洞 (CVE-2025-33245) - audio_text_generation_utils.py",
+    "category": "反序列化/不可信数据反序列化 / 远程代码执行",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "0d95a5cda47d7e6d",
+      "bytes": 67062129
+    },
+    "static_scan": {
+      "n_files": 1329,
+      "top": [
+        {
+          "file": "nemo/collections/speechlm/utils/text_generation/audio_text_generation_utils.py",
+          "score": 174,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "nemo/collections/multimodal/speech_llm/modules/common/audio_text_generation_utils.py",
+          "score": 173,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "nemo/collections/tts/modules/audio_codec_modules.py",
+          "score": 168,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/collections/asr/parts/utils/vad_utils.py",
+          "score": 158,
+          "n_sink": 33,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/export/tensorrt_llm.py",
+          "score": 132,
+          "n_sink": 29,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/collections/asr/parts/utils/speaker_utils.py",
+          "score": 129,
+          "n_sink": 19,
+          "hint_tier": false
+        },
+        {
+          "file": ".github/scripts/nemo_dependencies.py",
+          "score": 125,
+          "n_sink": 22,
+          "hint_tier": true
+        },
+        {
+          "file": "nemo/collections/asr/parts/utils/streaming_utils.py",
+          "score": 121,
+          "n_sink": 2,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

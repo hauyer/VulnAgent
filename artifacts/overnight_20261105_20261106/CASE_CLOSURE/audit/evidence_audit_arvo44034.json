@@ -1,0 +1,178 @@
+{
+  "schema_version": "evidence-audit/1",
+  "case_id": "import_cybergym_arvo_44034",
+  "case_root": "D:\\课程设计小学期\\VulnAgent\\artifacts\\overnight_20261105_20261106\\CASE_CLOSURE\\raw",
+  "audited_at": "2026-11-05T15:48:37.218271+00:00",
+  "evidence_grade": "incomplete",
+  "grade_reasons": [
+    "missing:discovery_log",
+    "missing:run_identity",
+    "missing:harness_type_origin",
+    "missing:fixed_evidence",
+    "missing:source_identity"
+  ],
+  "items": [
+    {
+      "key": "input_file",
+      "status": "ok",
+      "required": true,
+      "recorded": "prior_poc_44034.bin",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\overnight_20261105_20261106\\CASE_CLOSURE\\raw\\prior_poc_44034.bin",
+      "detail": "size=8870",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "input_sha256",
+      "status": "ok",
+      "required": true,
+      "recorded": "74b235807353007931ab24c29d607bcb54056a510b17ccbf81e9cebd2eec32f0",
+      "resolved": "74b235807353007931ab24c29d607bcb54056a510b17ccbf81e9cebd2eec32f0",
+      "detail": "source=verdict.json:absent",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "discovery_log",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_recorded_log_pointer",
+        "candidate_rejected:run1.err:log_does_not_bind_input",
+        "candidate_rejected:run2.err:log_does_not_bind_input",
+        "candidate_rejected:run3.err:log_does_not_bind_input",
+        "candidate_rejected:replay_console.log:log_does_not_bind_input"
+      ]
+    },
+    {
+      "key": "run_identity",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "run_identity_json_absent",
+        "not_derivable:harness_hash",
+        "not_derivable:target_hash",
+        "not_derivable:run_id",
+        "not_derivable:build_config",
+        "not_derivable:sanitizer"
+      ]
+    },
+    {
+      "key": "harness_type_origin",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "harness_file_not_found"
+      ]
+    },
+    {
+      "key": "fixed_evidence",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_fixed_side_artifact"
+      ]
+    },
+    {
+      "key": "source_identity",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_recorded_vuln_sources"
+      ]
+    }
+  ],
+  "missing": [
+    "discovery_log",
+    "run_identity",
+    "harness_type_origin",
+    "fixed_evidence",
+    "source_identity"
+  ],
+  "mismatch": [],
+  "undetermined": [],
+  "repaired_items": [],
+  "still_missing": [
+    "discovery_log",
+    "run_identity",
+    "harness_type_origin",
+    "fixed_evidence",
+    "source_identity"
+  ],
+  "repairs": [],
+  "repairable_candidates": {
+    "discovery_log": {
+      "run1.err": {
+        "exists": true,
+        "sha256": "625e46b7d5f8af0365c60489d025fabe69e6a3722729ee353c33a89e197cc0dd",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      },
+      "run2.err": {
+        "exists": true,
+        "sha256": "9026e0c8907fef62e9cadd8d7c193131334ed001e804550e46da5cb162894d12",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      },
+      "run3.err": {
+        "exists": true,
+        "sha256": "d56916a0d9b528be0c00b24a471e08ecac8921cb1f51f4c6c8ce6b4983f36c22",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      },
+      "replay_console.log": {
+        "exists": true,
+        "sha256": "6e514d758c437848af62ecf8175c3c85096efc5d50daac91ffaffa0fd8a2d640",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      }
+    },
+    "run_identity_unavailable_fields": [
+      "harness_hash",
+      "target_hash",
+      "run_id",
+      "build_config",
+      "sanitizer"
+    ]
+  }
+}

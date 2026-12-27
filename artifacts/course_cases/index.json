@@ -1,0 +1,328 @@
+{
+  "image": "research-base:m1",
+  "network": "none",
+  "total": 16,
+  "verified": 16,
+  "results": [
+    {
+      "case_id": "c119_strcpy",
+      "cwe_id": "CWE-119",
+      "title": "Unbounded strcpy into fixed heap buffer",
+      "family": "buffer_copy_overflow",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "64059f53b7b278829cc2848387900165bf843cc6d2eb067c00471ff465ccfb78",
+      "logs": {
+        "vuln": "artifacts/course_cases/c119_strcpy/vuln.log",
+        "fix": "artifacts/course_cases/c119_strcpy/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c121_stack_frame",
+      "cwe_id": "CWE-121",
+      "title": "Length-prefixed frame stack overflow",
+      "family": "stack_buffer_overflow",
+      "severity": "critical",
+      "expected_signature": "stack-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 254,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "60e7dbded5776ee0325f41b7ef115f36ba649bf7ccf1b554e03c0d1bdda76d58",
+      "logs": {
+        "vuln": "artifacts/course_cases/c121_stack_frame/vuln.log",
+        "fix": "artifacts/course_cases/c121_stack_frame/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c122_heap_copy",
+      "cwe_id": "CWE-122",
+      "title": "Heap block copy without length bound",
+      "family": "heap_buffer_overflow",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "f0a2fb80ac0699075fb6c7b0ee2bcc204a1d909ee3149571216ec9cc1d4b9f8e",
+      "logs": {
+        "vuln": "artifacts/course_cases/c122_heap_copy/vuln.log",
+        "fix": "artifacts/course_cases/c122_heap_copy/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c124_underwrite",
+      "cwe_id": "CWE-124",
+      "title": "Write before the start of a heap buffer",
+      "family": "buffer_underwrite",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "logs": {
+        "vuln": "artifacts/course_cases/c124_underwrite/vuln.log",
+        "fix": "artifacts/course_cases/c124_underwrite/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c125_oob_read",
+      "cwe_id": "CWE-125",
+      "title": "Out-of-bounds read at index == size",
+      "family": "out_of_bounds_read",
+      "severity": "medium",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "92c0a3cd8b571ac5634aa066fcc63d7b62155c36126a29231d97692ff2944875",
+      "logs": {
+        "vuln": "artifacts/course_cases/c125_oob_read/vuln.log",
+        "fix": "artifacts/course_cases/c125_oob_read/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c131_size_calc",
+      "cwe_id": "CWE-131",
+      "title": "Wrong element size in allocation",
+      "family": "incorrect_buffersize",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "c555eab45d08845ae9f10d452a99bfcb06f74a50b988fe7e48dd323789b88ee3",
+      "logs": {
+        "vuln": "artifacts/course_cases/c131_size_calc/vuln.log",
+        "fix": "artifacts/course_cases/c131_size_calc/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c190_int_overflow",
+      "cwe_id": "CWE-190",
+      "title": "16-bit size overflow shrinks allocation",
+      "family": "integer_overflow",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "76cc5805dab9b4eacefdb477f498020fd82bccdbc9c6a2d9ce10586ac85512b4",
+      "logs": {
+        "vuln": "artifacts/course_cases/c190_int_overflow/vuln.log",
+        "fix": "artifacts/course_cases/c190_int_overflow/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c369_div_zero",
+      "cwe_id": "CWE-369",
+      "title": "Attacker-controlled division by zero",
+      "family": "divide_by_zero",
+      "severity": "medium",
+      "expected_signature": "division by zero",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "logs": {
+        "vuln": "artifacts/course_cases/c369_div_zero/vuln.log",
+        "fix": "artifacts/course_cases/c369_div_zero/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c404_leak",
+      "cwe_id": "CWE-404",
+      "title": "Error-path resource leak (context not freed)",
+      "family": "resource_leak",
+      "severity": "low",
+      "expected_signature": "LeakSanitizer",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89",
+      "logs": {
+        "vuln": "artifacts/course_cases/c404_leak/vuln.log",
+        "fix": "artifacts/course_cases/c404_leak/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c415_double_free",
+      "cwe_id": "CWE-415",
+      "title": "Double free of the same allocation",
+      "family": "double_free",
+      "severity": "critical",
+      "expected_signature": "double-free",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "logs": {
+        "vuln": "artifacts/course_cases/c415_double_free/vuln.log",
+        "fix": "artifacts/course_cases/c415_double_free/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c416_uaf_write",
+      "cwe_id": "CWE-416",
+      "title": "Write to freed heap allocation",
+      "family": "use_after_free",
+      "severity": "critical",
+      "expected_signature": "heap-use-after-free",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "logs": {
+        "vuln": "artifacts/course_cases/c416_uaf_write/vuln.log",
+        "fix": "artifacts/course_cases/c416_uaf_write/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c476_null_deref",
+      "cwe_id": "CWE-476",
+      "title": "NULL pointer dereference on sum",
+      "family": "null_dereference",
+      "severity": "medium",
+      "expected_signature": "SEGV",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "logs": {
+        "vuln": "artifacts/course_cases/c476_null_deref/vuln.log",
+        "fix": "artifacts/course_cases/c476_null_deref/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c617_assert",
+      "cwe_id": "CWE-617",
+      "title": "Reachable assertion on attacker data",
+      "family": "reachable_assertion",
+      "severity": "low",
+      "expected_signature": "Assertion",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 255,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "83891d7fe85c33e52c8b4e5814c92fb6a3b9467299200538a6babaa8b452d879",
+      "logs": {
+        "vuln": "artifacts/course_cases/c617_assert/vuln.log",
+        "fix": "artifacts/course_cases/c617_assert/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c762_mismatch",
+      "cwe_id": "CWE-762",
+      "title": "new[] allocation released with free()",
+      "family": "alloc_dealloc_mismatch",
+      "severity": "high",
+      "expected_signature": "alloc-dealloc-mismatch",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "logs": {
+        "vuln": "artifacts/course_cases/c762_mismatch/vuln.log",
+        "fix": "artifacts/course_cases/c762_mismatch/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c787_oob_write",
+      "cwe_id": "CWE-787",
+      "title": "Indexed table write past allocation",
+      "family": "out_of_bounds_write",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "e77b9a9ae9e30b0dbdb6f510a264ef9de781501d7b6b92ae89eb059c5ab743db",
+      "logs": {
+        "vuln": "artifacts/course_cases/c787_oob_write/vuln.log",
+        "fix": "artifacts/course_cases/c787_oob_write/fix.log"
+      },
+      "failure_reason": ""
+    },
+    {
+      "case_id": "c805_memcpy_len",
+      "cwe_id": "CWE-805",
+      "title": "memcpy with attacker-controlled length",
+      "family": "incorrect_copy_size",
+      "severity": "critical",
+      "expected_signature": "heap-buffer-overflow",
+      "builds_ok": true,
+      "vuln_rc": 134,
+      "fix_rc": 0,
+      "vuln_signature_hit": true,
+      "fixed_build_clean": true,
+      "verified": true,
+      "input_sha256": "c422e7070cb1cb455b5de9afee0d975e303d0239c72030cd7414ab5c382d3ae8",
+      "logs": {
+        "vuln": "artifacts/course_cases/c805_memcpy_len/vuln.log",
+        "fix": "artifacts/course_cases/c805_memcpy_len/fix.log"
+      },
+      "failure_reason": ""
+    }
+  ]
+}

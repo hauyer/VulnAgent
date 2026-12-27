@@ -1,0 +1,12 @@
+AUD-26 blind recall - pre-run freeze record
+frozen_at: 2026-11-06 (Asia/Shanghai), before any analysis run and before any ground-truth read.
+
+DC3B0335BE31395A913D9023CCFE559B36E8B327776AA8ACAB8BC3915415CFFA  blind_config.json
+3629C90C8D3583687E092766CFCF7D17CD8C0AE8AAC9CA5D064415F18AE170BC  run_blind.py
+
+Source identity (also recorded in blind_config.json):
+libxml2 git e905f08123e4a6e7731549e6f09dadff4cab65bd (2016-06-26)
+quickjs git 2ee6be705fde0eb68acec25915d2947de1207abb (2023-12-27)
+Extracted read-only from local images (docker cp, no pull, no daemon restart):
+docker.1ms.run/n132/arvo:1972-vul
+docker.1ms.run/n132/arvo:65393-vul

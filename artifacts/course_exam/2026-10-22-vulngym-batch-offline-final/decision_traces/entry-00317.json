@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00317",
+    "report_id": "GHSA-RF6X-R45M-XV3W",
+    "project": "Langflow",
+    "vuln_title": "Langflow API Key 删除接口 IDOR 越权漏洞 (CVE-2026-33053)",
+    "category": "业务逻辑/BL-AUTHZ-BROKEN(授权逻辑错误)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "43f492db23c6e1fd6efb80183d4195cc9a5302e844a5a6400b06c940ceec529f",
+      "bytes": 120940157
+    },
+    "static_scan": {
+      "n_files": 999,
+      "top": [
+        {
+          "file": "src/lfx/src/lfx/base/composio/composio_base.py",
+          "score": 1162,
+          "n_sink": 369,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/mcp_projects.py",
+          "score": 566,
+          "n_sink": 136,
+          "hint_tier": true
+        },
+        {
+          "file": "src/frontend/src/modals/authModal/index.tsx",
+          "score": 369,
+          "n_sink": 121,
+          "hint_tier": false
+        },
+        {
+          "file": "src/lfx/src/lfx/services/mcp_composer/service.py",
+          "score": 302,
+          "n_sink": 88,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/login.py",
+          "score": 277,
+          "n_sink": 57,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/projects.py",
+          "score": 232,
+          "n_sink": 40,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/endpoints.py",
+          "score": 204,
+          "n_sink": 24,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/voice_mode.py",
+          "score": 193,
+          "n_sink": 8,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

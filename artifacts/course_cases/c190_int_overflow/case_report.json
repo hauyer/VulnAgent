@@ -1,0 +1,40 @@
+{
+  "case_id": "c190_int_overflow",
+  "cwe_id": "CWE-190",
+  "title": "16-bit size overflow shrinks allocation",
+  "input_sha256": "76cc5805dab9b4eacefdb477f498020fd82bccdbc9c6a2d9ce10586ac85512b4",
+  "build": {
+    "vuln": "",
+    "fixed": "",
+    "comparable": false
+  },
+  "bounded_verdict": "local verified: vulnerable build triggers heap-buffer-overflow (rc=134); minimal-fix build emits no sanitizer report (rc=0). Self-authored teaching case, not a third-party CVE.",
+  "trajectory": [
+    "compile vuln.c/fix.c with clang-18 -fsanitize=address,undefined",
+    "run fixed trigger against vulnerable build",
+    "run same trigger against minimal-fix build",
+    "contrast sanitizer outcomes"
+  ],
+  "artifacts": [],
+  "logs": [
+    "artifacts/course_cases/c190_int_overflow/vuln.log",
+    "artifacts/course_cases/c190_int_overflow/fix.log"
+  ],
+  "boundary": [
+    "Self-authored local teaching case; not an undisclosed vulnerability and not a third-party CVE.",
+    "Reproducing a deliberately planted defect does not count as 0day (L2+).",
+    "Severity is a static class label for the defect family; no live target or exploit is involved.",
+    "Memory-corruption class defect."
+  ],
+  "internal_gate": {
+    "vuln_crash": true,
+    "signature_hit": true,
+    "fixed_build_clean": true,
+    "builds_ok": true,
+    "verified": true,
+    "vuln_rc": 134,
+    "fix_rc": 0,
+    "verifier": "container clang-18 ASan/UBSan crash/fixed contrast"
+  },
+  "created_at": "2026-10-13T14:49:32+00:00"
+}

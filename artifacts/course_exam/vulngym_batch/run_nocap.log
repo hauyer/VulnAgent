@@ -1,0 +1,82 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 23:23:54,920 INFO __main__: selected 70 candidate advisories
+所在位置 行:1 字符: 633
++ ... M736-CF3C"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 23:2...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 23:23:54,923 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 23:24:03,469 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 23:24:14,475 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 23:24:26,029 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 23:24:36,941 INFO __main__: === localizing entry-00071 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 23:25:02,487 INFO __main__: === localizing entry-00072 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 23:25:07,650 INFO __main__: === localizing entry-00073 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 23:25:12,953 INFO __main__: === localizing entry-00097 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 23:25:48,419 INFO __main__: === localizing entry-00098 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 23:25:56,120 INFO __main__: === localizing entry-00101 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 23:26:38,478 INFO __main__: === localizing entry-00102 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 23:26:47,816 INFO __main__: === localizing entry-00150 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:27:17,809 INFO __main__: === localizing entry-00151 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:27:25,488 INFO __main__: === localizing entry-00152 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:27:33,200 INFO __main__: === localizing entry-00153 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:27:41,147 INFO __main__: === localizing entry-00154 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:27:49,276 INFO __main__: === localizing entry-00155 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:27:57,212 INFO __main__: === localizing entry-00156 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:28:06,437 INFO __main__: === localizing entry-00157 (GHSA-9379-MWVR-7WXX) ===
+2026-10-18 23:28:15,090 INFO __main__: === localizing entry-00171 (GHSA-GQ3W-7JJ3-X7GR) ===
+2026-10-18 23:28:51,054 INFO __main__: === localizing entry-00310 (GHSA-5H2M-4Q8J-PQPJ) ===
+2026-10-18 23:28:58,929 INFO __main__: === localizing entry-00311 (GHSA-5H2M-4Q8J-PQPJ) ===
+2026-10-18 23:29:04,763 INFO __main__: === localizing entry-00313 (GHSA-4M3H-WP5W-5HQH) ===
+2026-10-18 23:29:56,855 INFO __main__: === localizing entry-00314 (GHSA-8X34-9Q3V-H7G8) ===
+2026-10-18 23:30:38,998 INFO __main__: === localizing entry-00315 (GHSA-8X34-9Q3V-H7G8) ===
+2026-10-18 23:30:48,527 INFO __main__: === localizing entry-00316 (GHSA-8X34-9Q3V-H7G8) ===
+2026-10-18 23:30:58,533 INFO __main__: === localizing entry-00317 (GHSA-RF6X-R45M-XV3W) ===
+2026-10-18 23:31:43,411 INFO __main__: === localizing entry-00319 (GHSA-JM6W-M3J8-898G) ===
+2026-10-18 23:31:54,651 INFO __main__: === localizing entry-00321 (GHSA-G2J9-7RJ2-GM6C) ===
+2026-10-18 23:32:37,053 INFO __main__: === localizing entry-00324 (GHSA-7GRX-3XCX-2XV5) ===
+2026-10-18 23:33:16,770 INFO __main__: === localizing entry-00325 (GHSA-PH9W-R52H-28P7) ===
+2026-10-18 23:33:58,462 INFO __main__: === localizing entry-00326 (GHSA-PH9W-R52H-28P7) ===
+2026-10-18 23:34:09,621 INFO __main__: === localizing entry-00335 (GHSA-V7V2-M736-CF3C) ===
+2026-10-18 23:34:47,238 INFO __main__: === localizing entry-00336 (GHSA-V7V2-M736-CF3C) ===
+2026-10-18 23:34:59,656 INFO __main__: === localizing entry-00337 (GHSA-V7V2-M736-CF3C) ===
+2026-10-18 23:35:13,008 INFO __main__: === localizing entry-00338 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:35:41,964 INFO __main__: === localizing entry-00339 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:35:54,922 INFO __main__: === localizing entry-00340 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:36:07,910 INFO __main__: === localizing entry-00341 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:36:20,615 INFO __main__: === localizing entry-00342 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:36:33,435 INFO __main__: === localizing entry-00343 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:36:46,068 INFO __main__: === localizing entry-00344 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:36:58,623 INFO __main__: === localizing entry-00345 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:37:11,142 INFO __main__: === localizing entry-00346 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:37:23,619 INFO __main__: === localizing entry-00347 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:37:36,042 INFO __main__: === localizing entry-00348 (GHSA-M4JW-WGMF-889X) ===
+2026-10-18 23:37:49,796 INFO __main__: === localizing entry-00372 (GHSA-8C4J-F57C-35CF) ===
+2026-10-18 23:38:23,654 INFO __main__: === localizing entry-00373 (GHSA-8C4J-F57C-35CF) ===
+2026-10-18 23:38:31,094 INFO __main__: === localizing entry-00374 (GHSA-8C4J-F57C-35CF) ===
+2026-10-18 23:38:38,933 INFO __main__: === localizing entry-00376 (GHSA-JJP7-G2JW-WH3J) ===
+2026-10-18 23:39:07,430 INFO __main__: === localizing entry-00389 (GHSA-RVHJ-8CHJ-8V3C) ===
+2026-10-18 23:40:07,524 INFO __main__: === localizing entry-00390 (GHSA-RVHJ-8CHJ-8V3C) ===
+2026-10-18 23:40:17,427 INFO __main__: === localizing entry-00392 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 23:40:29,148 INFO __main__: === localizing entry-00394 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 23:40:36,730 INFO __main__: === localizing entry-00395 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 23:40:44,061 INFO __main__: === localizing entry-00401 (GHSA-7429-HXCV-268M) ===
+2026-10-18 23:41:07,084 INFO __main__: === localizing entry-00413 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 23:41:59,856 INFO __main__: === localizing entry-00414 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 23:42:12,653 INFO __main__: === localizing entry-00415 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 23:42:24,491 INFO __main__: === localizing entry-00416 (GHSA-7QHF-V65M-G5F3) ===
+2026-10-18 23:42:35,888 INFO __main__: === localizing entry-00419 (GHSA-JJHC-V7C2-5HH6) ===
+2026-10-18 23:43:23,649 INFO __main__: === localizing entry-00430 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 23:43:32,145 INFO __main__: === localizing entry-00431 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 23:43:39,800 INFO __main__: === localizing entry-00432 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 23:43:47,055 INFO __main__: === localizing entry-00433 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 23:43:54,358 INFO __main__: === localizing entry-00434 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 23:44:02,059 INFO __main__: === localizing entry-00435 (GHSA-RG7C-G689-FR3X) ===
+2026-10-18 23:44:10,319 INFO __main__: === localizing entry-00462 (GHSA-Q56X-G2FJ-4RJ6) ===
+2026-10-18 23:44:18,333 INFO __main__: === localizing entry-00463 (GHSA-Q56X-G2FJ-4RJ6) ===
+2026-10-18 23:44:24,595 INFO __main__: === localizing entry-00464 (GHSA-Q2HG-643C-GW8H) ===
+
+run_id: 20261018T232354-08b408
+covered advisories: 10/184
+covered report_ids: ['GHSA-4X5P-F36R-MXXR', 'GHSA-5H2M-4Q8J-PQPJ', 'GHSA-6QV9-48XG-FC7F', 'GHSA-8C4J-F57C-35CF', 'GHSA-9379-MWVR-7WXX', 'GHSA-C5CP-VX83-JHQX', 'GHSA-JM6W-M3J8-898G', 'GHSA-Q56X-G2FJ-4RJ6', 'GHSA-RG7C-G689-FR3X', 'GHSA-VV7Q-7JX5-F767']
+manifest: artifacts\course_exam\vulngym_batch/manifest.json

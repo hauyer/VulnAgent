@@ -1,0 +1,24 @@
+cwe: CWE-121
+name: 栈缓冲区越界（写）
+languages: [c, cpp]
+surfaces: [定长栈数组, 栈缓冲区拷贝, 字符串处理]
+code_smells:
+  - "char buf[N]; memcpy(buf, src, len) 且 len 无上限"
+  - "strcpy/strcat 到定长栈数组（大小未被输入约束）"
+  - "snprintf 返回值未检查截断后继续使用"
+static_seeds:
+  - "codeql: buffer size less than copied tainted length"
+  - "codeql: strcpy into fixed stack array"
+input_strategy: "超长连续字节段（len >> 栈数组容量）；以 {N+1, N*2, 0x10000} 的写入长度"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "ERROR: AddressSanitizer: stack-buffer-overflow (write)"
+  - "AddressSanitizer: stack-overflow (深递归防护触发时另行归类)"
+triage_checklist:
+  - "写目标是否在栈帧（非堆）"
+  - "拷贝长度是否回溯到输入字节"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "拷贝前有长度 clamp（min(len, sizeof buf)-1）"
+  - "栈数组改为动态分配（无栈越界但可能转堆问题）"
+case_refs: []

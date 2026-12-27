@@ -1,18 +1,194 @@
 .env
+node_modules/
+.npm-cache/
+dist/
 .venv/
+.venv-codex/
 __pycache__/
 .pytest_cache/
+.pytest-tmp/
+.pytest-*/
+.playwright-cli/
+.tmp/
 *.pyc
 *.egg-info/
 dist/
 build/
 
 .pip-tmp/
-tools/
+# 根目录 tools/ 存放第三方下载的二进制（radare2/upx 等），不提交；
+# 注意必须是 /tools/（仅根目录），不能误伤 src/vulnagent/tools/ 源码适配层。
+/tools/
+benchmarks/packed/materials/*
+!benchmarks/packed/materials/README.md
+benchmarks/obfuscated/materials/*
+!benchmarks/obfuscated/materials/README.md
 
 artifacts/logs/*
 !artifacts/logs/.gitkeep
 artifacts/crashes/*
 !artifacts/crashes/.gitkeep
 artifacts/*.html
+artifacts/binary_demo/
+output/
 
+
+# Fuzz runtime artifacts
+artifacts/fuzz/
+artifacts/uploads/
+artifacts/experiments/
+artifacts/demos/
+artifacts/test-lab/
+artifacts/controlled-poc/
+artifacts/reverse/
+artifacts/review-annotations.json
+artifacts/*.db
+artifacts/*.db-shm
+artifacts/*.db-wal
+artifacts/research/research_memo.sqlite3
+artifacts/research/research_memo.sqlite3-shm
+artifacts/research/research_memo.sqlite3-wal
+
+# Local/open-research sample packs may contain compiled or redistribution-
+# restricted material. Keep manifests, licenses and self-authored fixtures in
+# source control; obtain the binary/data payloads separately when authorized.
+samples/external_fuzz_demo/bin/
+samples/external_protection_v05/**/bin/
+samples/external_protection_v05/**/*.exe
+samples/external_protection_v05/**/*.apk
+samples/external_protection_v05/quarkslab_obfuscation_dataset/
+samples/external_protection_v05/upx_5_2_0/tool/
+samples/external_protection_v05/xollvm_llvm22/
+samples/external_protection_v05/licenses/QUARKSLAB_*
+
+
+# scratch comparison copy
+_cmp/
+
+# WP6 exploratory dossiers
+artifacts/dossiers/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# third-party upstream trees (obtain via scripts; licensing kept upstream)
+third_party/
+artifacts/build_qjs.log
+
+# Session scratch and screenshot scratch (local only)
+.sessions/
+_shots/
+
+
+samples/external_protection_v05/nsis_3_12/tool/
+samples/external_protection_v05/owasp_mas_crackmes/
+samples/external_protection_v05/_dl/
+samples/external_protection_v05/upx_5_2_0/tool/
+samples/external_protection_v05/upx_5_2_0/bin/
+samples/external_protection_v05/nsis_3_12/bin/
+samples/external_protection_v05/teaching_vm/bin/
+samples/external_protection_v05/string_obfuscation/bin/
+samples/external_protection_v05/quarkslab_obfuscation_dataset/
+
+# M1 practice-target walk artifacts (evidence kept on disk, not in git)
+artifacts/practice/
+# M2-7 CVE-reproduction experiment artifacts (sources + work dirs stay local)
+artifacts/cve_repro/
+# M3 holdout-track experiment artifacts (work dirs stay local)
+artifacts/holdout/
+
+# Benchmark ground truth (answer-holder side) - never commit
+artifacts/benchmark/gt_sealed_src/
+artifacts/benchmark/gt_sealed/
+
+# Root-level independent-replay scratch workdirs (one per crash id; contain
+# placeholder target.exe + replay.log). Evidence is persisted to the Evidence
+# store; these disposable workdirs stay local.
+/verify-*/
+.preview/
+
+# Local verification and test scratch output (keep on disk, exclude generated workspaces).
+/artifacts/independent_verify/
+/artifacts/local_scratch/
+/artifacts/_quarantine/
+# All agent/test temp dirs, pytest basetemps and throwaway build workspaces must
+# live here instead of the drive root (TMP/TEMP/TMPDIR are pointed at it).
+/artifacts/_scratch/
+
+# Locally extracted upstream trees used while reviewing VulnGym source caches.
+# Keep the user's existing files on disk, but do not traverse or add these
+# generated copies to the repository (some upstream paths exceed Windows limits).
+artifacts/course_exam/vulngym_batch/source_cache/
+artifacts/course_exam/.course-task-history.sqlite3
+
+# Generated per-case course delivery bundle.  This is a LONG-LIVED, incremental
+# directory: new cases are appended over time; regenerate/update with
+# `python scripts/build_course_delivery.py` (see the bundle README).
+# The generator, registry and template copy stay tracked; only the output is ignored.
+/artifacts/course_delivery/
+
+# --- 2026-11-17 repository hygiene: local run outputs must never be committed ---
+# Ignore rules apply to UNTRACKED files only. Already-tracked files stay tracked
+# and their modifications still show in `git status`; nothing here untracks them.
+# Rationale and per-directory evidence: docs/current/repo_hygiene_plan_2026-11-16.md
+/artifacts/agent_model_calls/
+/artifacts/research_runs/
+/artifacts/research/
+/artifacts/ablation_table_*/
+/artifacts/cnvd_hunt_*/
+/artifacts/target_switch_2026-11-06/
+/artifacts/case_factory_2026-11-06/
+/artifacts/cluster_unresolved_2026-11-06/
+/artifacts/overnight_*/
+/artifacts/fuzz_feedback_*/
+/artifacts/discovery_fuzz_*/
+/artifacts/native_*/
+/artifacts/vulngym/
+/artifacts/vulngym_smoke*/
+/artifacts/test_runs/
+/artifacts/_blind_src_2026-11-06/
+
+# artifacts/course_exam stays tracked as a whole (CLI default history root and
+# 601 tracked deliverables). Only zero-tracked timestamped batches are ignored.
+/artifacts/course_exam/2026-11-*/
+/artifacts/course_exam/20261115T*/
+/artifacts/course_exam/_probe_history_*/
+/artifacts/course_exam/_repeat_history_*/
+/artifacts/course_exam/2026-10-22-large-scale-real/
+
+# JeecgBoot target runtime leftovers: the 2026-11-07/08 target was unpacked and
+# run directly in the repository root. Moved out of the repo on 2026-11-17;
+# see docs/current/repo_hygiene_jeecg_move_2026-11-17.md
+/BOOT-INF/
+/cache/
+/config/jeecg/
+/logs/
+/tmp_zip/
+/.tmp_analysis/
+
+# External working material pulled back into the project on 2026-11-17 so nothing
+# lives outside the repository folder. Downloads, unpacked sources, build toolchains,
+# runtime homes and one-off caches are kept here, never committed.
+# See docs/current/repo_hygiene_external_move_2026-11-17.md
+/_external/
+
+
+# ---------------------------------------------------------------------------
+# 2026-12 stage artifacts and scratch output (stage 5 hygiene pass).
+# These are reproducible from experiments/ + configs and are large (corpora,
+# container logs, per-round diff/compile dumps). Summaries that a reader needs
+# stay tracked: e.g. artifacts/stage5_ablation_matrix_2026-12/{results.json,table.md}
+# and artifacts/course_exam_v2/ablation_summary_2026-12-11.md.
+# ---------------------------------------------------------------------------
+/artifacts/_*
+/artifacts/*.log
+/artifacts/*.docx
+/artifacts/patch_loop_2026-12/
+/artifacts/stage1_recover/
+/artifacts/stage1_recover2/
+/artifacts/stage1_recover3/
+/artifacts/stage5_ablation_2026-12/
+/artifacts/stage5_ablation_matrix_2026-12/*/
+/artifacts/course_exam_v2/*/
+/artifacts/course_exam_v2/*.sqlite3

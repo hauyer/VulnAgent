@@ -1,0 +1,15 @@
+{
+  "applied": false,
+  "code": "not_confirmed",
+  "detail": "writeback requires CONFIRMED + independent replay + reproduced fault + supported root cause + validated fix + evidence ids; status=uncertain, record={'fault_reproduced': True, 'root_cause_supported': True, 'fix_validated': None}",
+  "case_id": "import_real_vvdec_rbsp",
+  "verification_run_id": "verify-sealed-25ebedcf92cc",
+  "eligibility_status": "not_eligible_low_severity",
+  "eligibility_reasons": [
+    "severity=low below course high-risk bar",
+    "no independent verification run / root-cause evidence"
+  ],
+  "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+  "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\writeback_audit.jsonl",
+  "audited": false
+}

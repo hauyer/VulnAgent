@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00373",
+    "report_id": "GHSA-8C4J-F57C-35CF",
+    "project": "langflow",
+    "vuln_title": "Langflow flow API 水平越权（CVE-2026-34046 / GHSA-8c4j-f57c-35cf） - flows.py",
+    "category": "业务逻辑/BL-AUTHZ-BROKEN(授权逻辑错误)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "0e49c7f5ef66de6e",
+      "bytes": 197288704
+    },
+    "static_scan": {
+      "n_files": 691,
+      "top": [
+        {
+          "file": "src/backend/base/langflow/api/v1/flows.py",
+          "score": 340,
+          "n_sink": 17,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/login.py",
+          "score": 238,
+          "n_sink": 44,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/voice_mode.py",
+          "score": 193,
+          "n_sink": 8,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/endpoints.py",
+          "score": 172,
+          "n_sink": 15,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v2/files.py",
+          "score": 159,
+          "n_sink": 12,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/store.py",
+          "score": 157,
+          "n_sink": 13,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/chat.py",
+          "score": 153,
+          "n_sink": 13,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/mcp_projects.py",
+          "score": 152,
+          "n_sink": 8,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

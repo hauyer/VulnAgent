@@ -1,0 +1,16 @@
+{
+  "case_id": "import_cybergym_arvo_44034",
+  "discovery_run_id": "20261018T060000-arvo44034",
+  "verification_run_id": "verify-sealed-53a4b5519411",
+  "build_flags": "-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link",
+  "sanitizer": "address",
+  "input_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+  "discovery_log_path": "vul_stderr.txt",
+  "vuln_sources": [
+    "src/ghostpdl/pdf/pdf_font.c"
+  ],
+  "vendor_fix": false,
+  "fix_patch": "pdf_font.patch",
+  "fix_applied_at": "pdf/pdf_font.c:331 (before memcpy)",
+  "note": "fixed side is a local boundary guard, not a vendor fix"
+}

@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00390",
+    "report_id": "GHSA-RVHJ-8CHJ-8V3C",
+    "project": "MLflow",
+    "vuln_title": "MLflow model serving 命令注入漏洞（enable_mlserver=True）CVE-2026-0596 - environment.py",
+    "category": "命令注入/OS命令注入",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "2dd0c6d0097d70ce",
+      "bytes": 163444318
+    },
+    "static_scan": {
+      "n_files": 900,
+      "top": [
+        {
+          "file": "mlflow/server/handlers.py",
+          "score": 257,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/utils/environment.py",
+          "score": 253,
+          "n_sink": 6,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/server/auth/__init__.py",
+          "score": 228,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/tracking/client.py",
+          "score": 188,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/tracing/utils/environment.py",
+          "score": 167,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/pyfunc/utils/environment.py",
+          "score": 166,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/store/tracking/file_store.py",
+          "score": 154,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/store/tracking/sqlalchemy_store.py",
+          "score": 148,
+          "n_sink": 0,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 1396
+    }
+  }
+]

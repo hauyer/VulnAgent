@@ -1,0 +1,107 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00082",
+    "report_id": "GHSA-V98V-FF95-F3CP",
+    "project": "n8n",
+    "vuln_title": "n8n Expression Injection leading to Remote Code Execution via Unbound function() this Context - expression-evaluator-proxy.ts",
+    "category": "代码注入/表达式注入（Expression Injection）",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "e41320a5c71254806ea0a15d40c2b8effebfdad10a7d4feb359c36fd50ce3753",
+      "bytes": 19256835
+    },
+    "static_scan": {
+      "n_files": 572,
+      "top": [
+        {
+          "file": "packages/cli/src/modules/data-table/__tests__/data-table.controller.integration.test.ts",
+          "score": 122,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/core/src/execution-engine/node-execution-context/utils/request-helper-functions.ts",
+          "score": 103,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "packages/@n8n/nodes-langchain/nodes/mcp/McpTrigger/__test__/McpServer.test.ts",
+          "score": 101,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "packages/cli/src/modules/mcp/mcp.controller.ts",
+          "score": 97,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/cli/src/modules/mcp/__tests__/mcp.controller.test.ts",
+          "score": 93,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/@n8n/nodes-langchain/nodes/mcp/McpTrigger/McpTrigger.node.ts",
+          "score": 83,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/core/src/execution-engine/node-execution-context/utils/__tests__/request-helper-functions.test.ts",
+          "score": 80,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "packages/cli/src/workflows/workflows.controller.ts",
+          "score": 68,
+          "n_sink": 0,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": null,
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": null,
+      "error": "LLMProviderError: deepseek request failed: RemoteProtocolError"
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 320,
+      "duplicate_candidates_removed": 0,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 220,
+      "origin_counts_before_cap": {
+        "crossfile": 320
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 100
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 0,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": false,
+      "n_before_final_output_cap": 100,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": false,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 100
+      },
+      "n_findings": 100
+    }
+  }
+]

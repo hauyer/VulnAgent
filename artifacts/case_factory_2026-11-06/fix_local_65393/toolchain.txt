@@ -1,0 +1,6 @@
+clang version 15.0.0 (https://github.com/llvm/llvm-project.git bf7f8d6fa6f460bf0a16ffec319cd71592216bf4)
+Target: x86_64-unknown-linux-gnu
+Thread model: posix
+InstalledDir: /usr/local/bin
+d19d99543b39c08411b04572d2f0620e5202dfaa807cc5518ccdcbd8bdcb81e6  /src/build.sh
+e693dd469b5806cdc0f2cb6e28e8672ca71becdbc902a42ba06a8520e25222b7  /usr/local/bin/compile

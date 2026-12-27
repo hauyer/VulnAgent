@@ -1,0 +1,162 @@
+{
+ "a.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "bcj2_4coder.7z": {
+  "bytes": 0,
+  "entries": 1,
+  "next": -30,
+  "next_error": "Unsupported form of BCJ2 streams",
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "bcj2_c0.7z": {
+  "bytes": 0,
+  "entries": 1,
+  "next": -30,
+  "next_error": "Unsupported form of BCJ2 streams",
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "bcj2_c0c2.7z": {
+  "bytes": 26936,
+  "entries": 1,
+  "open": 0,
+  "sha256": "8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28"
+ },
+ "bcj2_c1.7z": {
+  "bytes": 0,
+  "entries": 1,
+  "next": -30,
+  "next_error": "Unsupported form of BCJ2 streams",
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "bcj2_c1c2.7z": {
+  "bytes": 26936,
+  "entries": 1,
+  "open": 0,
+  "sha256": "8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28"
+ },
+ "bcj2_odd.7z": {
+  "bytes": 0,
+  "entries": 1,
+  "next": -30,
+  "next_error": "Unsupported form of BCJ2 streams",
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "bcj2_odd2.7z": {
+  "bytes": 0,
+  "entries": 1,
+  "next": -30,
+  "next_error": "Unsupported form of BCJ2 streams",
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "bcjx86.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "big.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "big2.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "big2_c0c2.7z": {
+  "bytes": 300000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "013380ac57fd7019dbfda2fad950b501b112d24a67503ea0df1fcbcdc2a596d1"
+ },
+ "big2_c1c2.7z": {
+  "bytes": 300000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "013380ac57fd7019dbfda2fad950b501b112d24a67503ea0df1fcbcdc2a596d1"
+ },
+ "big_allcopy.7z": {
+  "bytes": 300000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "5ed8968dd5293d16ffd0246017302470d8d22d28e402abdb818f9a36791f3d86"
+ },
+ "big_c0c2.7z": {
+  "bytes": 300000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "5ed8968dd5293d16ffd0246017302470d8d22d28e402abdb818f9a36791f3d86"
+ },
+ "big_c1c2.7z": {
+  "bytes": 300000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "5ed8968dd5293d16ffd0246017302470d8d22d28e402abdb818f9a36791f3d86"
+ },
+ "g162_folderdigest.7z": {
+  "bytes": 79,
+  "entries": 3,
+  "open": 0,
+  "sha256": "0eeace2d9782f75d7d14d00e7301775166910891518885299df81fe5c72e2b32"
+ },
+ "g1_bcj2_reorder.7z": {
+  "bytes": 300000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "5ed8968dd5293d16ffd0246017302470d8d22d28e402abdb818f9a36791f3d86"
+ },
+ "g1_bcj_x86_copy.7z": {
+  "bytes": 100000,
+  "entries": 1,
+  "open": 0,
+  "sha256": "7e24abe6c5a1bb8b003af6504b16b3a3db5c3ecc26e74c2d995e6e7395413c0a"
+ },
+ "hc_on.7z": {
+  "bytes": 26936,
+  "entries": 1,
+  "open": 0,
+  "sha256": "8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28"
+ },
+ "many.7z": {
+  "bytes": 3000,
+  "entries": 3001,
+  "open": 0,
+  "sha256": "e1630f843370f402870799e14abbf2b06af2d23b0153658e1211dffabc61ad8f"
+ },
+ "odd.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "odd2.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "solid_multi.7z": {
+  "bytes": 96936,
+  "entries": 2,
+  "open": 0,
+  "sha256": "4edfc0b2cdd09159b3cd0ddabb6b9b237590ebe2275ed6ff18eff86f5caa2dde"
+ },
+ "true.bin": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ }
+}

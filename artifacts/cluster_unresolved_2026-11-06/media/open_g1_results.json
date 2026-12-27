@@ -1,0 +1,32 @@
+{
+ "g2_x86_prevmask.7z": {
+  "bytes": 27328,
+  "entries": 1,
+  "open": 0,
+  "sha256": "c913e3a355b28fb19b32255c25a3ced9f4672fc2b38fb752f419da5e524c7727"
+ },
+ "g4_bad_crc.7z": {
+  "bytes": 0,
+  "entries": 1,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "g4_unknown_prop.7z": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "g7_3byte_blocksize.rar": {
+  "bytes": 0,
+  "entries": 1,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "g9_volume_chain.rar": {
+  "bytes": 510280,
+  "entries": 2,
+  "open": 0,
+  "sha256": "93aa32147fa2191889302c530a9967d4fdd5160cde0054f5062087505e7fc51f"
+ }
+}

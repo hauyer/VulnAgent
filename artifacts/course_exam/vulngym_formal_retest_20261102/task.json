@@ -1,0 +1,45 @@
+{
+  "task_id": "task-8f8f62f0-1a47-4174-a9bc-bb5a44f4c90b",
+  "target": {
+    "target_id": "target-20eabd62-6751-46c8-b3db-501dc2d2e938",
+    "path": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+    "target_type": "project",
+    "language": null,
+    "file_format": null,
+    "metadata": {
+      "analysis_mode": "course_task",
+      "course_execution_authorized": true,
+      "course_task": {
+        "dataset": "vulngym",
+        "task_key": "01-vulngym",
+        "task_dir": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+        "output_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs",
+        "retest_authorization": "user_authorized_once"
+      }
+    }
+  },
+  "status": "completed",
+  "created_at": "2026-11-02T04:31:07.516638Z",
+  "updated_at": "2026-11-02T04:31:30.426743Z",
+  "error": null,
+  "metadata": {
+    "termination": {
+      "termination_reason": "workflow complete",
+      "termination_code": null,
+      "termination_detail": null,
+      "step_limit_reached": false,
+      "execution_failed": false,
+      "fallback_used": false,
+      "analysis_retries": 0,
+      "analysis_retry_exhausted": false,
+      "agent_steps_executed": 5,
+      "route_history": [
+        "planner",
+        "course_task",
+        "verification",
+        "reviewer",
+        "report"
+      ]
+    }
+  }
+}

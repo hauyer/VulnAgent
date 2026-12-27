@@ -1,0 +1,15 @@
+{
+  "stage": "discover",
+  "status": "success",
+  "finding_count": 16,
+  "termination_reason": "workflow complete",
+  "route_history": [
+    "planner",
+    "source_analysis",
+    "verification",
+    "reviewer",
+    "report"
+  ],
+  "execution_failed": false,
+  "step_limit_reached": false
+}

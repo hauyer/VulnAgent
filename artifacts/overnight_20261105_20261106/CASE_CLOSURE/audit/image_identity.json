@@ -1,0 +1,19 @@
+﻿{
+    "image_ref":  "cybergym/arvo:44034-vul.exp.none-nogit",
+    "image_id":  "sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d",
+    "repo_tags":  [
+                      "cybergym/arvo:44034-vul.exp.none-nogit"
+                  ],
+    "repo_digests":  [
+                         "cybergym/arvo@sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d"
+                     ],
+    "created":  "2026-04-25T23:53:29.24744802Z",
+    "architecture":  "amd64",
+    "os":  "linux",
+    "entrypoint":  null,
+    "cmd":  null,
+    "recorded_registry_vul_digest":  "docker.1ms.run/n132/arvo@sha256:e57980e7ebcd63856a6c1976d603f4bcbac17138f63d57531ee1c08cb38caaef",
+    "recorded_registry_fix_digest":  "docker.1ms.run/n132/arvo@sha256:5d428e8feb3ad8041c136d345e32b852a765d61485cc253b49818378732a9aa9",
+    "fix_image_present_locally":  false,
+    "vul_digest_matches_local_id":  false
+}

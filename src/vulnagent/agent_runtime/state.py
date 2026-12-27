@@ -1,6 +1,6 @@
 """Typed transient state used only by the agent graph."""
 
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from vulnagent.contracts import AgentMessage
 
@@ -17,6 +17,7 @@ class RuntimeState(TypedDict):
     pending_actions: list[str]
     completed_agents: list[str]
     runtime_metadata: dict[str, Any]
+    observation: NotRequired[dict[str, Any] | None]
 
 
 def initial_runtime_state(task_id: str) -> RuntimeState:
@@ -31,4 +32,5 @@ def initial_runtime_state(task_id: str) -> RuntimeState:
         pending_actions=[],
         completed_agents=[],
         runtime_metadata={},
+        observation=None,
     )

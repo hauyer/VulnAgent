@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00101",
+    "report_id": "GHSA-4X5P-F36R-MXXR",
+    "project": "mlflow",
+    "vuln_title": "MLflow 临时目录世界可写权限致本地竞态条件代码执行 - file_utils.py",
+    "category": "权限绕过/不安全的临时文件/目录权限",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "52f9f55e00b16215",
+      "bytes": 536107818
+    },
+    "static_scan": {
+      "n_files": 1009,
+      "top": [
+        {
+          "file": "mlflow/utils/file_utils.py",
+          "score": 451,
+          "n_sink": 65,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/store/tracking/file_store.py",
+          "score": 326,
+          "n_sink": 52,
+          "hint_tier": true
+        },
+        {
+          "file": "mlflow/server/handlers.py",
+          "score": 286,
+          "n_sink": 20,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/pyfunc/__init__.py",
+          "score": 262,
+          "n_sink": 50,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/tracking/client.py",
+          "score": 222,
+          "n_sink": 14,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/server/auth/__init__.py",
+          "score": 182,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/tensorflow/__init__.py",
+          "score": 151,
+          "n_sink": 34,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/models/model.py",
+          "score": 150,
+          "n_sink": 21,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

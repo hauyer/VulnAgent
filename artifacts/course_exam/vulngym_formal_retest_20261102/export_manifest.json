@@ -1,0 +1,43 @@
+{
+  "schema": "vulnagent-cli-export/1",
+  "generation_id": "6a779153e1ac44b49af47a0206cb5efc",
+  "kind": "course_task",
+  "created_at": "2026-11-02T04:31:30.636595+00:00",
+  "identity": {
+    "task_id": "task-8f8f62f0-1a47-4174-a9bc-bb5a44f4c90b",
+    "target_id": "target-20eabd62-6751-46c8-b3db-501dc2d2e938",
+    "run_id": "20261102T123123-b342e3"
+  },
+  "files": {
+    "conclusion.md": {
+      "path": "export_generations/6a779153e1ac44b49af47a0206cb5efc/conclusion.md",
+      "sha256": "9f98cb642cb64e20de9dae123a59f3b0e4986c56229bb82b761d7693d92a6b8f",
+      "size_bytes": 537
+    },
+    "context.json": {
+      "path": "export_generations/6a779153e1ac44b49af47a0206cb5efc/context.json",
+      "sha256": "8a62b4e9679a112f7633c7a616f2dfa19db8d5d77edc3ccbba414e3374be9154",
+      "size_bytes": 68724
+    },
+    "evidence.json": {
+      "path": "export_generations/6a779153e1ac44b49af47a0206cb5efc/evidence.json",
+      "sha256": "90123db43a1edbbc1db529b295390e6ed7438dea045eaaa2e0c66b33679a75b7",
+      "size_bytes": 7267
+    },
+    "report.json": {
+      "path": "export_generations/6a779153e1ac44b49af47a0206cb5efc/report.json",
+      "sha256": "db781f9107186be13537b99b1055fc6c53c8d4572d7b47578ab82814b62165ee",
+      "size_bytes": 18623
+    },
+    "task.json": {
+      "path": "export_generations/6a779153e1ac44b49af47a0206cb5efc/task.json",
+      "sha256": "e0ab9e11d2add688057fa1357363532181b7c780a9ac1fe0f455d9c29a352a45",
+      "size_bytes": 1416
+    },
+    "verdict.json": {
+      "path": "export_generations/6a779153e1ac44b49af47a0206cb5efc/verdict.json",
+      "sha256": "e7504b258fa90e52f80129107224ceb29055d435b1a013aec7f0aad24eeccaa7",
+      "size_bytes": 23603
+    }
+  }
+}
