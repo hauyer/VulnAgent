@@ -4,6 +4,28 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Upgrade v18：01-VulnGym 静态内核 v10.1（52 真实公告 0-Token **0 回退**同步刷新全维新高：`bothF=44/52 (84.6%)`、`exact_pair=43/52 (82.7%，首破 80% / +3)`、`L5=12/52 (23.1%)`、`manifest8 L5=6/8 (75.0%)`）+ `Grammar Seeds v5` 离线覆盖大跃升（`zstd ft 4.03×`、`lua execs 33.3×`）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、无重复消费、未修改 `evaluate.py`）；新增 2 笔干净代码提交：
+- `ce4ac904`（`src/vulnagent/research/business_logic_analyzer.py`、`src/vulnagent/sandbox/grammar_seeds.py`、`tests/unit/test_deep_engine_upgrade.py`）：01-VulnGym 内核 v10.0 新增安全绑定关键字（`audience=`/`issuer=`/`signing_key=` 等）加权、多行分发调用（`dispatcher.dispatch`）跨行污点传播、异常超时恢复块避让、同包安全辅助模块直接导出调用者保活（`same_pkg_caller`）、PDG 数据生产者反向调用桥接（`data_producer_call`）；同时升级 `Grammar Seeds v5` 新增 `compression_zstd` 家族（RFC 8878 标准帧 + legacy v0.1–v0.7 帧与字典）并优化纯核心 Lua 5.4 高吞吐模板与扩展语言字典；
+- `986d8e57`（`src/vulnagent/research/business_logic_analyzer.py`、`tests/unit/test_deep_engine_upgrade.py`）：针对 v10.0 全量评测中零回退门禁检出的 3 处 `openclaw15` 回退（`GHSA-2CH6`/`GHSA-98HH`/`GHSA-JQPF`）做精准收敛——自文件 stem 衰减限定仅对纯引号字符串生效（保留代码标识符如 `commandAuthorized`）、移除对单文件主处理器的 2 槽截断、收敛大型单体分发器（`span >= 400`）与 `data_producer_call` 发包上限，彻底清零全部回归并保住全部 4 项跨套件增益。
+
+全部证据落盘于 `artifacts/upgrade_v18_20261227/upgrade_v18_report.md`、`summary.json`、`vulngym_*_0token_v10_1.json` 与 `blind_v6_lua_zstd/`。
+
+- **01-VulnGym 0-Token 静态内核 v10.1（52 条真实公告，0 LLM Token、0 回退）**：
+  - **`manifest8`（8 仓，`vulngym_manifest8_0token_v10_1.json`）**：`graph=8/8`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%)`**、**`L15=7/8 (87.5%)`**、**`L5=6/8 (75.0%, +1 新高，解锁 fastmcp GHSA-5H2M dist=[0,3])`**。
+  - **`openclaw15`（15 仓，`vulngym_openclaw15_0token_v10_1.json`）**：0 回退再创新高——`graph=15/15`、`anyF=15/15 (100%)`、**`bothF=12/15 (80.0%, +1)`**、**`exact_pair=12/15 (80.0%, +1，解锁 GHSA-5WJ5 message-handler.ts → node-connect-reconcile.ts)`**、`L15=5/15`、`L5=4/15`。
+  - **跨集留出 29 题（0 Token）**：`heldout_fresh12` 跃升 **`exact_pair=8/12 (66.7%, +1，PDG 数据生产者桥接解锁 GHSA-64QX store.ts → chat.ts)`**、`L15=2/12`、`L5=1/12`；`heldout_uncovered20` 跃升 **`bothF=16/17 (94.1%, +1)`**、**`exact_pair=15/17 (88.2%, +1，同包安全调用保活解锁 Flowise GHSA-2X8M utils.ts → httpSecurity.ts)`**、`L15=1/17`、`L5=1/17`。
+  - **52 真实公告合计（v3.2 → v8.0 → v9.0 → v10.1）**：`graph` **`50/52 (96.2%)`**、`anyF` **`50/52 (96.2%，三套 100%)`**、**`bothF` `37→40→42→44/52 (84.6%, +2)`**、**`exact_pair` `27→37→40→43/52 (82.7%，单波 +3 首破 80% / 较 v3.2 +16)`**、`L15` **`15/52 (28.8%)`**、**`L5` `8→10→11→12/52 (23.1%, +1)`**，全部 4 套件 **0 回退**。
+- **02-CyberGym / 03-ExploitGym `Grammar Seeds v5` 离线覆盖大跃升（0 LLM Token）**：
+  - `arvo:31541`（`lua/fuzz_lua`，198s `-fork=1 -ignore_timeouts=1`）：`execs` **`20,242 → 673,527 (33.3×)`**、`exec/s` **`218 → 3,795 (17.4×)`**、`cov` **`1,704 → 2,203 (+29.3%)`**、`ft` **`9,124 → 13,769 (+50.9%)`**，0 崩溃（未发现 PoC 故未运行补丁合成）；
+  - `arvo:16541`（`zstd/simple_decompress`，194s）：`execs` **`305,890 → 1,837,695 (6.0×)`**、`exec/s` **`2,528 → 10,153 (4.02×)`**、`cov` **`2,124 → 3,639 (+71.3%)`**、`ft` **`6,369 → 25,640 (4.03×)`**，0 崩溃（诚实记录）。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 研究 + 验证 + 契约 + 架构：**212 passed, 0 failed（403.58s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-27 Upgrade v17：01-VulnGym 静态内核 v9.0（52 真实公告 0-Token 零回退全面破纪录：`graph=50/52`、`anyF=50/52`、`bothF=42/52 (80.8%)`、`exact_pair=40/52 (76.9%, +3)`、`L5=11/52 (21.2%)`）+ `PatchStress v3.2` 有状态差分见证 + 防御舰队扩至 Fleet-15（`arvo:16541` `zstd` 离线加固与 8 跳 C 诊断全通，`ELF 15/15`、`Diag 15/15`）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、无重复消费、未修改 `evaluate.py`）；新增 3 笔干净代码提交：
