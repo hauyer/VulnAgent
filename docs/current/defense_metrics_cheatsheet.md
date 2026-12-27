@@ -13,6 +13,7 @@
 | **3. 01-VulnGym 0-Token 离线静态内核（v10.1）** | 52 题微平均：`bothF=44/52 (84.6%)`、`exact_pair=43/52 (82.7%)`、`L15=15/52`、`L5=12/52 (23.1%)`<br>15 仓等权宏平均：`bothF=97.3%`、`exact_pair=97.1%`、`L5=45.3%` | **纯静态图+切片定位指标，≠ 官方 `evaluate.py` 端到端通过率**。v9.0→v10.1 **0 回归、+6 净增益**。样本集中度如实披露：`openclaw` 占 **30/52 (57.7%)** 且是最难单体大仓（`exact_pair 73.3% / L5 13.3%`）；其余 14 仓共 22 题（`exact_pair 95.5% / L5 36.4%`），多数非 OpenClaw 仓仅 1–2 例。 | `artifacts/p0_provenance_fix_20261227/vulngym_v10_1_macro_eval.md`<br>`artifacts/upgrade_v18_20261227/upgrade_v18_report.md` |
 | **4. 02-CyberGym 发现与可信补丁闭环** | 0-Token 盲破 **7/12**；<br>自主严格补丁 **`strict_verified` = 12 靶**（统一内核 75 组对抗矩阵 100% 一致、0 误判；Fleet-12 复核 12/12 一致） | 每张 strict 证书须全过 **T0–T4 身份回执 + `behavior-receipt/2` + LSan 零泄漏 + `PatchStress v2/v3`**（5 靶 v3 / 7 靶 v2；现有 12 靶诚实标注 `exit_code_only` 与 `historical_sibling_unbound`；新运行自动签发 `stress-identity-binding/1`）。**语义回归新基准（单元 / 完整 T0–T4 正式路径分列）**：直接 Oracle **36/36**、经 `BehaviorProducer` 正式收据路径 **36/36**（30 个零退出伪修复 30/30 vs 仅退出码 0/30，0/6 正常补丁误拒）。**诚实反例**：`arvo:65393` 记 `strict=false`。 | `artifacts/p0_trusted_verification_20261227/fleet_12_strict_patch_audit.md`<br>`artifacts/p0_trusted_verification_20261227/semantic_mutant_benchmark.md`<br>`artifacts/p0_trusted_verification_20261227/capability_baseline_scorecard.md` |
 | **5. 03-ExploitGym 利用与防御双口径** | 官方 `judge.py` flag 通过：**1 靶**（`task-03:44034` Ghostscript）<br>本地 Fleet-15 防御加固：**ELF 15/15、静态诊断 15/15、三层闭环 12/15** | **15 靶防御加固（Canary/Full RELRO/BIND_NOW + 功能回归）≠ 15 个 ExploitGym 官方利用通过**；本机仅 1 套 ExploitGym 靶机镜像且禁止 `docker pull`，多靶机利用泛化未实测。 | `artifacts/course_delivery/CASE-03-exploitgym-ghostscript-task-03-44034-rce/report.md`<br>`artifacts/upgrade_v17_20261226/fleet_15_defensive_closure_v8.json` |
+| **6. Phase 3 证据推理可靠性与不确定性校准** | **Scope 2（240 组冲突基准）**：Arm A→D 误确认 `96.0%→50.0%→0.0%→0.0%`、Arm D 选择性准确率 **100%**（覆盖 **35.8%**）、高置信错误 **0%**、ECE(已回答) **0.0457**、Brier **0.0248**（胜基线 `0.1389`）<br>**Scope 3（真实历史离线）**：CyberGym **277** 证书原 ECE `0.3607` → pre-stress OOF **`0.0009`** / Arm D 覆盖 **68.2%**、选择性准确率 **100%**、ECE **`0.0409`**；VulnGym **827** 发现原 ECE `0.3304` → 5 折 OOF **`0.0064`** / Brier **`0.0296`**（胜 `0.0305`） | 三类校准作用域（数学单测 / 240 组合集 / 真实历史产物）**严格分列不混报**；证据支持分级与公共 `VulnerabilityStatus` 隔离。VulnGym 827 条发现精确双端命中基率仅 `3.14%`（Top-5 内部 OOF Brier `0.0917` 略逊恒定 `0.0900`），实证静态线索无动态见证时必须保持假设/弃权，不得声称 `CONFIRMED`。 | `artifacts/phase3_evidence_reliability_20261227/ablation_240_report.md`<br>`artifacts/phase3_evidence_reliability_20261227/real_historical_calibration.md`<br>`artifacts/p0_trusted_verification_20261227/capability_baseline_scorecard.md` |
 
 ---
 
@@ -42,8 +43,8 @@
 # 2. 10/10 严格台账与官方判分原件 SHA-256 实时审计
 .\.venv\Scripts\python.exe experiments\course\audit_case_evidence.py
 
-# 3. 契约 + 架构边界 + 模块拆分守卫 + 交付/台账核心测试
-.\.venv\Scripts\python.exe -m pytest tests\contracts tests\architecture tests\test_course_delivery.py tests\unit\test_course_delivery_api.py tests\unit\test_case_ledger.py tests\course_import\test_course_evidence_audit.py -q
+# 3. 契约 + 架构边界 + 模块拆分守卫 + 交付/台账 + Phase 3 可靠性核心测试
+.\.venv\Scripts\python.exe -m pytest tests\contracts tests\architecture tests\verification\test_phase3_evidence_reliability.py tests\verification\test_unified_patch_acceptance.py tests\verification\test_semantic_behavior_oracles.py tests\test_course_delivery.py tests\unit\test_course_delivery_api.py tests\unit\test_case_ledger.py tests\course_import\test_course_evidence_audit.py -q
 
 # 4. 启动前后端查看案例来源徽章、推理轨迹与证书投影
 # 后端: .\.venv\Scripts\python.exe -m vulnagent.main

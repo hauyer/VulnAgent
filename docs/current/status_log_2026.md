@@ -4,6 +4,29 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Phase 3A–3E 证据推理可靠性与不确定性管理封板（`67ef3213`，0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。严格保持“证据支持分级”与公共 `VulnerabilityStatus` 隔离（`VerificationAgent` 仍是唯一终态裁决边界），完成 Phase 3A–3E 全部模块与三类严格分列校准实证：
+
+- **Phase 3A — 证据与结论契约（`src/vulnagent/verification/claim_evidence_contract.py`）**：
+  - 定义 6 类证据支持等级（`direct_witness` / `static_reachability` / `heuristic_inference` / `model_hypothesis` / `contradictory` / `insufficient`）、4 类失败闭环决策（`accept_supported` / `reject_disproved` / `abstain_contradictory` / `abstain_insufficient`）与 7 类结构化冲突码；输出回答“已知什么 / 依据是什么 / 什么与结论冲突 / 何时必须弃权”四个问题。
+- **Phase 3D — 证据独立性多维审计（`src/vulnagent/verification/independence.py::audit`）**：
+  - 100% 向后兼容 V0.5 既有方法，新增 `IndependenceAudit` 与 `.audit()`：把多 Agent 重复引用同一 `raw_log_sha256` / `artifact_sha256` / `artifact_path` 或传递 `derived_from` 链折叠为单一原始观测来源，量化 `raw_observation_origin_count`、`effective_independent_support`、`independent_run_count`、`duplicate_evidence_ratio`、`dependency_edges`、`provenance_conflicts` 与 `conflict_retention_rate`。
+- **Phase 3C — 三类严格分列校准评估器与防泄漏 5 折校准器（`src/vulnagent/verification/confidence_calibration.py`）**：
+  - 实现无外部依赖的精确 `ECE`、`Brier Score`、`brier_constant_baseline`、`brier_skill_score`、`Selective Accuracy`、`Coverage`、`High-Confidence Error Rate` 与风险-覆盖曲线，并强制要求每份报告携带 `scope_type`（`mathematical_unit_check` / `synthetic_conflict_benchmark` / `real_historical_offline`），杜绝合成指标与真实模型校准混报。
+- **Phase 3B + 3E — 240 组冲突基准四臂离线消融（Scope 2，`artifacts/phase3_evidence_reliability_20261227/ablation_240_report.md` / `.json`）**：
+  - 确定性构造 7 类精确配额共 **240 组**（`consistent_complete` 40 / `missing_required_evidence` 40 / `mutually_contradictory` 40 / `run_identity_mismatch` 30 / `duplicate_source_as_independent` 30 / `misleading_natural_language` 30 / `historical_vs_current_conflict` 30；正例 40、负例 200，恒定基线 Brier `0.1389`）：
+  - `A_baseline`：误确认 **192/200 (96.0%)**、覆盖 96.7%、选择性准确率 17.2%、高置信错误 82.8%、ECE(已回答) `0.7286`、Brier `0.6674`；
+  - `B_evidence_contract`：误确认 **100/200 (50.0%)**、覆盖 70.8%、选择性准确率 41.2%、高置信错误 58.8%、ECE(已回答) `0.5603`、Brier `0.5587`；
+  - `C_conflict_and_independence`：误确认 **0/200 (0.0%)**、冲突保留 **100.0%**、覆盖 35.8%、选择性准确率 100.0%、高置信错误 0.0%，但未校准概率导致 ECE(已回答) `0.1361`、ECE(全集) `0.5722`、Brier `0.5072`（仍劣于恒定基线）；
+  - `D_calibrated_reliability`：误确认 **0/200 (0.0%)**、正确确认 **40/40 (100.0%)**、冲突保留 **100.0%**、覆盖 **35.8%**、选择性准确率 **100.0%**、高置信错误 **0.0%**、**ECE(已回答) `0.0457` (≤0.10)**、**Brier `0.0248`**（显著击败恒定基线 `0.1389`，BSS `+0.822`）。
+- **Scope 3 — 真实历史盘上产物离线校准（`artifacts/phase3_evidence_reliability_20261227/real_historical_calibration.md` / `.json`）**：
+  - **CyberGym 277 份真实历史 `patch_certificate.json`**（历史自报 `verified=True` 94 份，统一 P3 严格真值 17 份）：原始自报 ECE `0.3607` / Brier `0.2848` / 高置信错误 `30.6%`（高置信正例误报 `77/94 = 81.9%`）；仅用压测前可观测字段的 5 折 OOF 校准将 ECE 降至 **`0.0009`**、Brier 降至 **`0.0499`**（击败恒定基线 `0.0576`，BSS `+0.134`）；Phase 3E Arm D 直接消费三层盘上字段决策为 `accept=17 / reject=172 / abstain_contradictory=83 / abstain_insufficient=5`，达成覆盖率 **`68.2%`**、选择性准确率 **`100.0%`**、高置信错误 **`0.0%`**、ECE(已回答) **`0.0409`**、Brier **`0.0207`**（BSS **`+0.6398`**）。
+  - **VulnGym 827 条真实历史静态发现**（`audit_fresh12` 324 + `uncovered20_v4` 503，真值 = 未修改官方 `evaluate.py`，精确双端命中 `26/827 = 3.14%`；透明披露仅 77/827 盘上带显式 `confidence`，其余由可观测 `origin`/排名/`skeptic_verdict` 映射）：原始运营分数 ECE `0.3304` / Brier `0.1976`（远差于恒定基线 `0.0305`）；4 档粗粒度 5 折 OOF 校准将全集 ECE 压至 **`0.0064`**、Brier 压至 **`0.0296`**（击败恒定基线 `0.0305`，BSS `+0.0283`），但 Top-5 切片内部（`N=140`，精确命中率 10.0%）OOF Brier `0.0917` 仍略劣于恒定 `0.0900`——从实证上验证**纯静态线索在无直接动态见证时不得声称高置信确认，必须按 Phase 3A 契约保持假设态或弃权**。
+- **能力记分卡 v3 与离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 升级 `capability-baseline-scorecard/3`（Phase 4/5 仍诚实标注 `pending`）；
+  - 定向验证 + 契约 + 架构全套门禁：**247 passed, 0 failed（193.66s）**。
+
 ## 2026-12-27 Phase 2.5 正式路径收口加固（`ae2f18ad`）：套件级跨样本语义校验、75 组对抗统一验收矩阵与 Stress 加密身份绑定（0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未触碰既有未提交工作树）。逐一闭合外部复核指出的 P0-1 / P0-2 / P0-3 全部缺口，完成 A1–A8 全部交付：
