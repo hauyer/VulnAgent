@@ -169,7 +169,13 @@ def extract_stress_record(
     *,
     stress: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Extract the stress payload from an explicit override or nested record."""
+    """Extract the stress payload from an explicit override or nested record.
+
+    A bare top-level ``stress_status`` string without a structured stress
+    record dict is tagged ``_bare_status_only=True`` so fail-closed rejection
+    still fires on negative statuses while a bare ``"clean"`` string can never
+    masquerade as a real stress-test artifact.
+    """
     if isinstance(stress, Mapping) and stress:
         return dict(stress)
     for box in _containers(record):
@@ -179,8 +185,29 @@ def extract_stress_record(
                 return dict(value)
     status = _pick(record, "stress_status")
     if isinstance(status, str) and status.strip():
-        return {"status": status.strip()}
+        return {"status": status.strip(), "_bare_status_only": True}
     return {}
+
+
+_STRUCTURED_STRESS_KEYS = frozenset({
+    "schema",
+    "variants_total",
+    "variants_crashed",
+    "bypassed_variants",
+    "layer_b",
+    "differential",
+    "identity_binding",
+    "elapsed_s",
+    "run_id",
+    "fuzz_seconds",
+})
+
+
+def _has_structured_stress_payload(payload: Mapping[str, Any]) -> bool:
+    """Return True only when ``payload`` carries real structured stress fields."""
+    if payload.get("_bare_status_only") is True:
+        return False
+    return any(key in payload and payload.get(key) is not None for key in _STRUCTURED_STRESS_KEYS)
 
 
 def classify_stress_binding_strength(
@@ -467,6 +494,19 @@ def classify_stress_evidence(
         )
 
     if status == "clean":
+        if not _has_structured_stress_payload(payload):
+            return StressEvidence(
+                present=False,
+                status="clean",
+                clean=False,
+                rejected=False,
+                unattributed=True,
+                variant_bypass=False,
+                layer_b_regression=False,
+                binding_strength=STRESS_BINDING_UNAVAILABLE,
+                attribution=attribution,
+                reason="stress_record_missing_bare_status_only",
+            )
         return StressEvidence(
             present=True,
             status="clean",
@@ -849,6 +889,7 @@ class UnifiedPatchAcceptance:
     leak_clean: bool
     missing_originals: tuple[str, ...]
     rejection_reasons: tuple[str, ...]
+    strict_verified_cryptographically_bound: bool = False
     schema: str = UNIFIED_PATCH_ACCEPTANCE_SCHEMA
 
     def protocols_dict(self) -> dict[str, bool]:
@@ -863,6 +904,7 @@ class UnifiedPatchAcceptance:
             "schema": self.schema,
             "protocols": self.protocols_dict(),
             "strict_verified": self.strict_verified,
+            "strict_verified_cryptographically_bound": self.strict_verified_cryptographically_bound,
             "current_verdict": self.current_verdict,
             "stress_status": self.stress_status,
             "stress_clean": self.stress_clean,
@@ -1049,6 +1091,9 @@ def evaluate_unified_patch_acceptance(
         p2_poc_plus_functional=p2,
         p3_full_trusted_gate=p3,
         strict_verified=p3,
+        strict_verified_cryptographically_bound=bool(
+            p3 and stress_ev.binding_strength == STRESS_BINDING_CRYPTOGRAPHIC
+        ),
         current_verdict=verdict,
         stress_status=stress_ev.status,
         stress_clean=stress_ev.clean,

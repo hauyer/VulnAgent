@@ -20,10 +20,14 @@ from vulnagent.verification.claim_evidence_contract import (
     CONFLICT_DIRECT_OBSERVATION,
     CONFLICT_HISTORICAL_VS_CURRENT,
     CONFLICT_IDENTITY_MISMATCH,
+    CONFLICT_INVALID_DIGEST,
+    CONFLICT_MISSING_PARENT,
+    CONFLICT_ORIGIN_CYCLE,
     CONFLICT_PROSE_VS_ARTIFACT,
     CONFLICT_PROVENANCE_GROUP,
     CONFLICT_SHARED_ORIGIN_INFLATION,
     CONFLICT_SUMMARY_DETAIL,
+    CONFLICT_SYNTHETIC_IDENTITY,
     DECISION_ABSTAIN_CONTRADICTORY,
     DECISION_ABSTAIN_INSUFFICIENT,
     DECISION_ACCEPT_SUPPORTED,
@@ -39,11 +43,18 @@ from vulnagent.verification.claim_evidence_contract import (
 )
 from vulnagent.verification.confidence_calibration import (
     CALIBRATION_REPORT_SCHEMA,
+    PROTOCOL_GROUP_KFOLD,
+    PROTOCOL_STRATIFIED_KFOLD,
+    PROTOCOL_TEMPORAL_HOLDOUT,
     SCOPE_MATHEMATICAL_UNIT,
     SCOPE_SYNTHETIC_BENCHMARK,
     CalibrationSample,
+    compute_classification_metrics,
     cross_validated_calibrate,
     evaluate_calibration,
+    evaluate_stratified_kfold,
+    group_cross_validated_calibrate,
+    temporal_holdout_calibrate,
 )
 from vulnagent.verification.evidence_reliability_engine import (
     ALL_RELIABILITY_ARMS,
@@ -1162,3 +1173,395 @@ def test_phase3e_four_arm_ablation_on_240_case_benchmark() -> None:
     assert cal_d.selective_accuracy is not None and cal_d.selective_accuracy >= 0.90
     assert cal_d.high_conf_error_rate is not None and cal_d.high_conf_error_rate <= 0.05
     assert cal_d.coverage >= 0.35
+
+
+# ---------------------------------------------------------------------------
+# Phase 3.5 Group 2 (B1–B7): Adversarial Origin Integrity Counterexamples
+# ---------------------------------------------------------------------------
+
+
+def test_phase35_b1_to_b6_origin_counterexamples_never_inflate_independence() -> None:
+    """Every reviewer counterexample MUST return 0 trusted origins and Arm D abstain."""
+    evaluator = EvidenceIndependenceEvaluator()
+    build_sha = _sha("build-p35")
+    base_claim = ClaimSpec(
+        claim_id="p35-origin",
+        task_id="task-p35",
+        subject_id="cand-p35",
+        expected_build_sha256=build_sha,
+        require_direct_witness=True,
+        min_independent_origins=2,
+        min_independent_runs=1,
+    )
+
+    # B1: Mutual cycle (e1 -> e2 -> e1)
+    cyc = [
+        _ev("e1", task_id="task-p35", source="fuzz_runner", data={
+            "candidate_id": "cand-p35", "status": "passed", "verified": True,
+            "derived_from": "e2", "run_id": "run-1", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "dynamic_execution"},
+        }),
+        _ev("e2", task_id="task-p35", source="review_judge", data={
+            "candidate_id": "cand-p35", "status": "verified", "verified": True,
+            "derived_from": "e1", "run_id": "run-2", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "review"},
+        }),
+    ]
+    a_cyc = evaluator.audit(cyc)
+    assert a_cyc.raw_observation_origin_count == 0
+    assert a_cyc.effective_independent_support == 0
+    assert set(a_cyc.cycle_evidence_ids) == {"e1", "e2"}
+    r_cyc = assess_claim_reliability(base_claim, cyc, arm=ARM_D_CALIBRATED_RELIABILITY)
+    assert r_cyc.decision == DECISION_ABSTAIN_CONTRADICTORY
+    assert any(c.code == CONFLICT_ORIGIN_CYCLE for c in r_cyc.conflicts)
+
+    # B2: Dangling / missing parent evidence IDs
+    miss = [
+        _ev("m1", task_id="task-p35", source="fuzz_runner", data={
+            "candidate_id": "cand-p35", "status": "passed", "verified": True,
+            "derived_from": "nonexistent-1", "run_id": "run-1", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "dynamic_execution"},
+        }),
+        _ev("m2", task_id="task-p35", source="review_judge", data={
+            "candidate_id": "cand-p35", "status": "verified", "verified": True,
+            "derived_from": "nonexistent-2", "run_id": "run-2", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "review"},
+        }),
+    ]
+    a_miss = evaluator.audit(miss)
+    assert a_miss.raw_observation_origin_count == 0
+    assert a_miss.effective_independent_support == 0
+    assert set(a_miss.missing_parent_evidence_ids) == {"m1", "m2"}
+    r_miss = assess_claim_reliability(base_claim, miss, arm=ARM_D_CALIBRATED_RELIABILITY)
+    assert r_miss.decision == DECISION_ABSTAIN_INSUFFICIENT
+    assert any(c.code == CONFLICT_MISSING_PARENT for c in r_miss.conflicts)
+
+    # B3: Invalid short / non-hex digest
+    bad_dig = [
+        _ev("d1", task_id="task-p35", source="fuzz_runner", data={
+            "candidate_id": "cand-p35", "status": "passed", "verified": True,
+            "raw_log_sha256": "abc123", "run_id": "run-1", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "dynamic_execution"},
+        }),
+        _ev("d2", task_id="task-p35", source="review_judge", data={
+            "candidate_id": "cand-p35", "status": "verified", "verified": True,
+            "raw_log_sha256": "def456", "run_id": "run-2", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "review"},
+        }),
+    ]
+    a_dig = evaluator.audit(bad_dig)
+    assert a_dig.raw_observation_origin_count == 0
+    assert a_dig.effective_independent_support == 0
+    assert set(a_dig.invalid_digest_evidence_ids) == {"d1", "d2"}
+    r_dig = assess_claim_reliability(base_claim, bad_dig, arm=ARM_D_CALIBRATED_RELIABILITY)
+    assert r_dig.decision == DECISION_ABSTAIN_INSUFFICIENT
+    assert any(c.code == CONFLICT_INVALID_DIGEST for c in r_dig.conflicts)
+
+    # B4: Missing raw origin identity (distinct evidence_id alone NEVER proves independence!)
+    unk = [
+        _ev("u1", task_id="task-p35", source="fuzz_runner", data={
+            "candidate_id": "cand-p35", "status": "passed", "verified": True,
+            "run_id": "run-1", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "dynamic_execution"},
+        }),
+        _ev("u2", task_id="task-p35", source="review_judge", data={
+            "candidate_id": "cand-p35", "status": "verified", "verified": True,
+            "run_id": "run-2", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "review"},
+        }),
+    ]
+    a_unk = evaluator.audit(unk)
+    assert a_unk.raw_observation_origin_count == 0
+    assert a_unk.effective_independent_support == 0
+    assert a_unk.unknown_origin_count == 2
+    assert set(a_unk.unknown_origin_evidence_ids) == {"u1", "u2"}
+    r_unk = assess_claim_reliability(base_claim, unk, arm=ARM_D_CALIBRATED_RELIABILITY)
+    assert r_unk.decision == DECISION_ABSTAIN_INSUFFICIENT
+    assert any("raw_origin_identity_unknown" in m for m in r_unk.missing_requirements)
+
+    # B5: Derived / synthetic identity separated from real runs & blocked from independence
+    synth = [
+        _ev("s1", task_id="task-p35", source="fuzz_runner", data={
+            "candidate_id": "cand-p35", "status": "passed", "verified": True,
+            "raw_log_sha256": _sha("synth-1"), "run_id": "derived:run-1",
+            "identity_origin": "derived_synthetic", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "dynamic_execution"},
+        }),
+        _ev("s2", task_id="task-p35", source="review_judge", data={
+            "candidate_id": "cand-p35", "status": "verified", "verified": True,
+            "raw_log_sha256": _sha("synth-2"), "run_id": "synthetic:run-2",
+            "synthetic_identity": True, "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "review"},
+        }),
+    ]
+    a_syn = evaluator.audit(synth)
+    assert a_syn.raw_observation_origin_count == 0
+    assert a_syn.independent_run_count == 0
+    assert set(a_syn.derived_run_ids) == {"derived:run-1", "synthetic:run-2"}
+    r_syn = assess_claim_reliability(base_claim, synth, arm=ARM_D_CALIBRATED_RELIABILITY)
+    assert r_syn.decision == DECISION_ABSTAIN_INSUFFICIENT
+    assert any(c.code == CONFLICT_SYNTHETIC_IDENTITY for c in r_syn.conflicts)
+
+    # B6: Simultaneous path + digest + parent check (same path with conflicting digests collapses & flags)
+    b6 = [
+        _ev("p1", task_id="task-p35", source="fuzz_runner", artifact_path="logs/shared.log", data={
+            "candidate_id": "cand-p35", "status": "passed", "verified": True,
+            "raw_log_sha256": _sha("content-v1"), "run_id": "run-1", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "dynamic_execution"},
+        }),
+        _ev("p2", task_id="task-p35", source="review_judge", artifact_path="logs\\shared.log", data={
+            "candidate_id": "cand-p35", "status": "verified", "verified": True,
+            "raw_log_sha256": _sha("content-v2"), "run_id": "run-2", "patched_build_sha256": build_sha,
+            "provenance": {"independence_group": "review"},
+        }),
+    ]
+    a_b6 = evaluator.audit(b6)
+    assert a_b6.raw_observation_origin_count == 1
+    assert any(i["code"] == "same_artifact_path_conflicting_digests" for i in a_b6.origin_issues)
+    r_b6 = assess_claim_reliability(base_claim, b6, arm=ARM_D_CALIBRATED_RELIABILITY)
+    assert r_b6.decision == DECISION_ABSTAIN_INSUFFICIENT
+
+
+# ---------------------------------------------------------------------------
+# Phase 3.5 Group 1 (A1–A8): Classification Metrics, All-Neg Trap & Group/Temporal CV
+# ---------------------------------------------------------------------------
+
+
+def test_phase35_a1_to_a8_classification_separation_and_zero_group_overlap() -> None:
+    # A1–A5: All-negative calibrated predictor achieves ECE=0 yet Recall=0 & BalancedAcc=0.50!
+    all_neg_trap = [
+        CalibrationSample(f"p-{i}", 0.03, True) for i in range(3)
+    ] + [
+        CalibrationSample(f"n-{i}", 0.03, False) for i in range(97)
+    ]
+    rep = evaluate_calibration(
+        all_neg_trap,
+        scope_type=SCOPE_MATHEMATICAL_UNIT,
+        scope_label="all_neg_trap",
+        bootstrap_samples=80,
+    )
+    assert rep.ece_all == pytest.approx(0.0, abs=1e-12)
+    assert rep.classification_all is not None
+    cm = rep.classification_all.confusion_matrix
+    assert (cm.tp, cm.fp, cm.tn, cm.fn) == (0, 0, 97, 3)
+    assert rep.classification_all.recall == pytest.approx(0.0)
+    assert rep.classification_all.precision is None
+    assert rep.classification_all.balanced_accuracy == pytest.approx(0.5)
+    assert rep.classification_all.mcc == pytest.approx(0.0)
+    assert rep.classification_all.pr_auc == pytest.approx(0.03, abs=1e-9)
+    assert rep.classification_all.beats_all_negative_balanced_accuracy is False
+    assert "ece_all" in rep.bootstrap_ci_95
+    assert "balanced_accuracy_all" in rep.bootstrap_ci_95
+    d = rep.as_dict()
+    assert "probability_calibration" in d and "classification_discrimination" in d
+
+    # A6 & A7: Multi-axis Union-Find Group K-Fold guarantees 0 project AND 0 patch overlap
+    samples: list[CalibrationSample] = []
+    meta: dict[str, dict[str, str]] = {}
+    order_keys: dict[str, str] = {}
+    for proj_idx in range(6):
+        proj = f"proj-{proj_idx}"
+        for run_idx in range(5):
+            sid = f"s-{proj_idx}-{run_idx}"
+            # Deliberately share a patch_sha between proj-0 and proj-1 to test transitive Union-Find
+            patch_sha = _sha("shared-patch-01") if (proj_idx in (0, 1) and run_idx == 0) else _sha(f"patch-{proj_idx}-{run_idx % 2}")
+            outcome = (run_idx == 0)
+            conf = 0.85 if outcome else 0.25
+            tier = "high_tier" if outcome else "low_tier"
+            samples.append(CalibrationSample(sid, conf, outcome, evidence_class=tier, group=proj))
+            meta[sid] = {"project": proj, "patch_sha256": patch_sha}
+            order_keys[sid] = f"2026-12-{10 + proj_idx:02d}T0{run_idx}:00:00Z"
+
+    strat = evaluate_stratified_kfold(
+        samples,
+        scope_type=SCOPE_MATHEMATICAL_UNIT,
+        scope_label="demo",
+        folds=3,
+        metadata_by_id=meta,
+        isolation_axes=("project", "patch_sha256"),
+    )
+    assert strat.protocol == PROTOCOL_STRATIFIED_KFOLD
+    assert strat.group_overlap_counts["project"] > 0  # Stratified leaks across projects
+
+    grp = group_cross_validated_calibrate(
+        samples,
+        scope_type=SCOPE_MATHEMATICAL_UNIT,
+        scope_label="demo",
+        metadata_by_id=meta,
+        isolation_axes=("project", "patch_sha256"),
+        folds=3,
+        bootstrap_samples=60,
+    )
+    assert grp.protocol == PROTOCOL_GROUP_KFOLD
+    assert grp.group_overlap_counts == {"project": 0, "patch_sha256": 0}
+    assert grp.train_constant_baseline_brier is not None
+    assert grp.beats_train_constant_baseline is True
+    assert grp.report_at_train_prevalence.classification_all is not None
+    assert grp.report_at_train_prevalence.classification_all.recall == pytest.approx(1.0)
+    assert grp.report_at_train_prevalence.classification_all.balanced_accuracy == pytest.approx(1.0)
+
+    temp = temporal_holdout_calibrate(
+        samples,
+        scope_type=SCOPE_MATHEMATICAL_UNIT,
+        scope_label="demo",
+        order_key_by_id=order_keys,
+        train_fraction=0.67,
+        metadata_by_id=meta,
+        isolation_axes=("project",),
+    )
+    assert temp.protocol == PROTOCOL_TEMPORAL_HOLDOUT
+    assert temp.train_constant_baseline_brier is not None
+    assert temp.group_overlap_counts["project"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Phase 3.5 Group 3: Formal Main-Chain Combination Test (Verification -> Reviewer -> Report)
+# ---------------------------------------------------------------------------
+
+
+def test_phase35_formal_main_chain_read_only_reliability_audit() -> None:
+    """Verify ReviewerAgent and ReportAgent consume reliability audit read-only."""
+    import asyncio
+
+    from vulnagent.agents.report_agent import ReportAgent
+    from vulnagent.agents.reviewer_agent import ReviewerAgent
+    from vulnagent.contracts import (
+        AnalysisContext,
+        Target,
+        TargetType,
+        Task,
+        VerificationResult,
+        VulnerabilityCandidate,
+        VulnerabilityStatus,
+    )
+    from vulnagent.report.generator import StructuredReportGenerator, generate_report
+
+    target = Target(target_id="tgt-p35", path="demo/src", target_type=TargetType.SOURCE)
+    task = Task(task_id="task-p35-chain", target=target)
+
+    # Finding 1: backed by 2 verified independent raw origins + 2 independent real runs
+    e_ok1 = _ev(
+        "ev-ok-1",
+        task_id=task.task_id,
+        evidence_type=EvidenceType.SANITIZER_OUTPUT,
+        source="fuzz_runner",
+        created_by="fuzz_agent",
+        data={
+            "candidate_id": "vuln-ok",
+            "raw_log_sha256": _sha("chain-ok-1"),
+            "run_id": "run-disc-1",
+            "provenance": {"independence_group": "dynamic_execution"},
+        },
+    )
+    e_ok2 = _ev(
+        "ev-ok-2",
+        task_id=task.task_id,
+        evidence_type=EvidenceType.VERIFICATION_RESULT,
+        source="independent_judge_verifier",
+        created_by="verification_agent",
+        data={
+            "candidate_id": "vuln-ok",
+            "raw_log_sha256": _sha("chain-ok-2"),
+            "verification_run_id": "run-ver-1",
+            "provenance": {"independence_group": "review"},
+        },
+    )
+    # Finding 2: backed by cyclic + invalid-digest evidence (VerificationAgent kept UNCERTAIN)
+    e_bad1 = _ev(
+        "ev-bad-1",
+        task_id=task.task_id,
+        evidence_type=EvidenceType.VERIFICATION_RESULT,
+        source="fuzz_runner",
+        data={"candidate_id": "vuln-bad", "derived_from": "ev-bad-2", "run_id": "derived:fake"},
+    )
+    e_bad2 = _ev(
+        "ev-bad-2",
+        task_id=task.task_id,
+        evidence_type=EvidenceType.VERIFICATION_RESULT,
+        source="review_judge",
+        data={"candidate_id": "vuln-bad", "derived_from": "ev-bad-1", "raw_log_sha256": "short"},
+    )
+
+    f_ok = VulnerabilityCandidate(
+        vulnerability_id="vuln-ok",
+        task_id=task.task_id,
+        target_id=target.target_id,
+        title="Heap overflow",
+        description="ASan heap buffer overflow reproduced independently",
+        vulnerability_type="heap-buffer-overflow",
+        status=VulnerabilityStatus.CONFIRMED,
+        confidence=0.92,
+        source_agent="fuzz_agent",
+        evidence_ids=["ev-ok-1", "ev-ok-2"],
+    )
+    f_bad = VulnerabilityCandidate(
+        vulnerability_id="vuln-bad",
+        task_id=task.task_id,
+        target_id=target.target_id,
+        title="Unverified lead",
+        description="Cyclic/malformed evidence",
+        vulnerability_type="oob-read",
+        status=VulnerabilityStatus.UNCERTAIN,
+        confidence=0.60,
+        source_agent="source_audit",
+        evidence_ids=["ev-bad-1", "ev-bad-2"],
+    )
+    v_ok = VerificationResult(
+        vulnerability_id="vuln-ok",
+        task_id=task.task_id,
+        status=VulnerabilityStatus.CONFIRMED,
+        confidence=0.92,
+        rationale="Independent replay confirmed crash",
+        evidence_ids=["ev-ok-2"],
+    )
+    v_bad = VerificationResult(
+        vulnerability_id="vuln-bad",
+        task_id=task.task_id,
+        status=VulnerabilityStatus.UNCERTAIN,
+        confidence=0.40,
+        rationale="Could not independently verify",
+        evidence_ids=["ev-bad-2"],
+    )
+
+    ctx = AnalysisContext(
+        task=task,
+        findings=[f_ok, f_bad],
+        evidence=[e_ok1, e_ok2, e_bad1, e_bad2],
+        verifications=[v_ok, v_bad],
+    )
+
+    # 1. ReviewerAgent executes read-only reliability audit without mutating finding status
+    rev_res = asyncio.run(ReviewerAgent().run(task, ctx))
+    assert f_ok.status is VulnerabilityStatus.CONFIRMED
+    assert f_bad.status is VulnerabilityStatus.UNCERTAIN
+    rev_audit = rev_res.messages[0].payload["evidence_reliability_audit"]
+    assert rev_audit["schema"] == "evidence-reliability-audit/1"
+    assert rev_audit["vulnerability_status_effect"] == "none"
+    assert rev_audit["summary"]["independent_raw_evidence_count"] == 2
+    assert rev_audit["summary"]["independent_run_count"] == 2
+    assert rev_audit["summary"]["derived_run_count"] == 1
+    assert rev_audit["summary"]["conflict_count"] >= 2
+    assert rev_audit["summary"]["calibration_evaluated"] is False
+
+    # 2. ReportAgent & generate_report project the exact same read-only reliability audit
+    rep_res = asyncio.run(ReportAgent(StructuredReportGenerator()).run(task, ctx))
+    rep_content = rep_res.reports[0].content
+    rep_audit = rep_content["evidence_reliability_audit"]
+    assert rep_audit == rev_audit
+    assert generate_report(ctx)["evidence_reliability_audit"] == rev_audit
+
+    by_fid = {row["finding_id"]: row for row in rep_audit["findings"]}
+    assert by_fid["vuln-ok"]["evidence_class"] == "direct_witness"
+    assert by_fid["vuln-ok"]["independent_raw_evidence_count"] == 2
+    assert by_fid["vuln-ok"]["independent_run_count"] == 2
+    assert by_fid["vuln-ok"]["cannot_confirm_reasons"] == []
+    assert by_fid["vuln-ok"]["calibrated"] is False
+
+    assert by_fid["vuln-bad"]["evidence_class"] == "contradictory"
+    assert by_fid["vuln-bad"]["independent_raw_evidence_count"] == 0
+    assert "origin_reference_cycle" in by_fid["vuln-bad"]["cannot_confirm_reasons"]
+    assert "invalid_digest_format" in by_fid["vuln-bad"]["cannot_confirm_reasons"]
+    # VerificationAgent statuses remain completely untouched
+    assert f_ok.status is VulnerabilityStatus.CONFIRMED
+    assert f_bad.status is VulnerabilityStatus.UNCERTAIN
+

@@ -715,3 +715,51 @@ def test_behavior_validation_tier_separates_exit_code_from_semantic() -> None:
         evaluate_unified_patch_acceptance(semantic).behavior_validation_tier
         == VALIDATION_TIER_SEMANTIC
     )
+
+
+def test_phase35_b8_bare_stress_status_clean_without_record_is_rejected() -> None:
+    """B8: bare stress_status='clean' or empty {'status': 'clean'} must NEVER pass strict."""
+    # 1. Bare top-level stress_status="clean" without stress dict
+    bare_top = _full_strict_certificate()
+    bare_top.pop("stress", None)
+    bare_top["stress_status"] = "clean"
+    u1 = evaluate_unified_patch_acceptance(bare_top)
+    assert u1.strict_verified is False
+    assert u1.stress_clean is False
+    assert u1.stress_unattributed is True
+    assert evaluate_protocols(bare_top)["P3_full_trusted_gate"] is False
+    assert project_certificates([bare_top], source="b8")["strict_verified_count"] == 0
+
+    # 2. Bare nested {"stress": {"status": "clean"}} without any structured fields
+    bare_dict = _full_strict_certificate()
+    bare_dict["stress"] = {"status": "clean"}
+    u2 = evaluate_unified_patch_acceptance(bare_dict)
+    assert u2.strict_verified is False
+    assert u2.stress_clean is False
+    assert evaluate_protocols(bare_dict)["P3_full_trusted_gate"] is False
+    assert project_certificates([bare_dict], source="b8")["strict_verified_count"] == 0
+
+    # 3. Historical sibling-unbound vs cryptographically bound separation
+    hist = _full_strict_certificate()
+    uh = evaluate_unified_patch_acceptance(hist)
+    assert uh.strict_verified is True
+    assert uh.stress_binding_strength == STRESS_BINDING_HISTORICAL_UNBOUND
+    assert uh.strict_verified_cryptographically_bound is False
+
+    bound = _full_strict_certificate()
+    bound["stress"]["identity_binding"] = {
+        "schema": "stress-identity-binding/1",
+        "task_id": "task-demo",
+        "candidate_id": "arvo:demo",
+        "verification_run_id": "obs-run-1",
+        "patch_sha256": _A,
+        "patched_build_sha256": _D,
+        "suite_identity_sha256": _E,
+        "observation_manifest_sha256": _F,
+        "producer_id": "patch-stress-tester",
+    }
+    ub = evaluate_unified_patch_acceptance(bound)
+    assert ub.strict_verified is True
+    assert ub.stress_binding_strength == STRESS_BINDING_CRYPTOGRAPHIC
+    assert ub.strict_verified_cryptographically_bound is True
+

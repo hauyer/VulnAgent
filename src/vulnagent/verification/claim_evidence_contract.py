@@ -33,10 +33,14 @@ __all__ = [
     "CONFLICT_DIRECT_OBSERVATION",
     "CONFLICT_HISTORICAL_VS_CURRENT",
     "CONFLICT_IDENTITY_MISMATCH",
+    "CONFLICT_INVALID_DIGEST",
+    "CONFLICT_MISSING_PARENT",
+    "CONFLICT_ORIGIN_CYCLE",
     "CONFLICT_PROSE_VS_ARTIFACT",
     "CONFLICT_PROVENANCE_GROUP",
     "CONFLICT_SHARED_ORIGIN_INFLATION",
     "CONFLICT_SUMMARY_DETAIL",
+    "CONFLICT_SYNTHETIC_IDENTITY",
     "DECISION_ABSTAIN_CONTRADICTORY",
     "DECISION_ABSTAIN_INSUFFICIENT",
     "DECISION_ACCEPT_SUPPORTED",
@@ -85,6 +89,10 @@ CONFLICT_SHARED_ORIGIN_INFLATION = "shared_origin_inflation"
 CONFLICT_PROSE_VS_ARTIFACT = "prose_vs_artifact_conflict"
 CONFLICT_HISTORICAL_VS_CURRENT = "historical_vs_current_conflict"
 CONFLICT_PROVENANCE_GROUP = "provenance_group_conflict"
+CONFLICT_ORIGIN_CYCLE = "origin_reference_cycle"
+CONFLICT_MISSING_PARENT = "missing_parent_evidence"
+CONFLICT_INVALID_DIGEST = "invalid_digest_format"
+CONFLICT_SYNTHETIC_IDENTITY = "synthetic_identity_not_independent"
 
 _DIRECT_WITNESS_TYPES = frozenset({
     EvidenceType.CRASH_LOG,
@@ -490,6 +498,52 @@ def detect_evidence_conflicts(
                     ),
                     evidence_ids=(str(pconf.get("evidence_id") or ""),),
                     details=dict(pconf),
+                ))
+        for issue in independence_audit.get("origin_issues") or ():
+            if not isinstance(issue, Mapping):
+                continue
+            code = str(issue.get("code") or "")
+            eid = str(issue.get("evidence_id") or "")
+            ev_ids = (eid,) if eid else ()
+            if code == "origin_reference_cycle":
+                conflicts.append(EvidenceConflict(
+                    code=CONFLICT_ORIGIN_CYCLE,
+                    severity="blocking",
+                    message=f"evidence '{eid}' participates in a derived_from reference cycle",
+                    evidence_ids=ev_ids,
+                    details=dict(issue),
+                ))
+            elif code == "missing_parent_evidence":
+                conflicts.append(EvidenceConflict(
+                    code=CONFLICT_MISSING_PARENT,
+                    severity="blocking",
+                    message=f"evidence '{eid}' cites missing parent '{issue.get('missing_parent_id')}'",
+                    evidence_ids=ev_ids,
+                    details=dict(issue),
+                ))
+            elif code == "invalid_digest_format":
+                conflicts.append(EvidenceConflict(
+                    code=CONFLICT_INVALID_DIGEST,
+                    severity="blocking",
+                    message=f"evidence '{eid}' declares invalid non-64-hex SHA-256 digest",
+                    evidence_ids=ev_ids,
+                    details=dict(issue),
+                ))
+            elif code == "synthetic_identity_not_independent":
+                conflicts.append(EvidenceConflict(
+                    code=CONFLICT_SYNTHETIC_IDENTITY,
+                    severity="blocking",
+                    message=f"evidence '{eid}' uses derived/synthetic identity rather than raw observation identity",
+                    evidence_ids=ev_ids,
+                    details=dict(issue),
+                ))
+            elif code == "same_artifact_path_conflicting_digests":
+                conflicts.append(EvidenceConflict(
+                    code=CONFLICT_IDENTITY_MISMATCH,
+                    severity="blocking",
+                    message=f"artifact path '{issue.get('artifact_path')}' has conflicting SHA-256 digests",
+                    evidence_ids=tuple(e.evidence_id for e in evidence),
+                    details=dict(issue),
                 ))
         for cluster in independence_audit.get("shared_origin_clusters") or ():
             if isinstance(cluster, Mapping) and len(cluster.get("agents") or ()) >= 2:

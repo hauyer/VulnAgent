@@ -22,10 +22,14 @@ from vulnagent.verification.claim_evidence_contract import (
     CONFLICT_DIRECT_OBSERVATION,
     CONFLICT_HISTORICAL_VS_CURRENT,
     CONFLICT_IDENTITY_MISMATCH,
+    CONFLICT_INVALID_DIGEST,
+    CONFLICT_MISSING_PARENT,
+    CONFLICT_ORIGIN_CYCLE,
     CONFLICT_PROSE_VS_ARTIFACT,
     CONFLICT_PROVENANCE_GROUP,
     CONFLICT_SHARED_ORIGIN_INFLATION,
     CONFLICT_SUMMARY_DETAIL,
+    CONFLICT_SYNTHETIC_IDENTITY,
     DECISION_ABSTAIN_CONTRADICTORY,
     DECISION_ABSTAIN_INSUFFICIENT,
     DECISION_ACCEPT_SUPPORTED,
@@ -323,6 +327,8 @@ def _assess_arm_c_or_d(
         missing.append("no_evidence")
     if claim.require_direct_witness and not valid_direct_pos_items and not valid_direct_neg_items:
         missing.append("direct_witness_missing")
+    if valid_direct_pos_items and pos_audit.unknown_origin_count > 0:
+        missing.append(f"raw_origin_identity_unknown:{pos_audit.unknown_origin_count}")
     if valid_direct_pos_items and pos_audit.effective_independent_support < claim.min_independent_origins:
         missing.append(
             f"insufficient_independent_origins:{pos_audit.effective_independent_support}<{claim.min_independent_origins}"
@@ -337,6 +343,10 @@ def _assess_arm_c_or_d(
     has_summary_disproof = CONFLICT_SUMMARY_DETAIL in blocking_codes
     has_identity_conflict = CONFLICT_IDENTITY_MISMATCH in blocking_codes
     has_prov_conflict = CONFLICT_PROVENANCE_GROUP in blocking_codes
+    has_cycle_conflict = CONFLICT_ORIGIN_CYCLE in blocking_codes
+    has_missing_parent_conflict = CONFLICT_MISSING_PARENT in blocking_codes
+    has_invalid_digest_conflict = CONFLICT_INVALID_DIGEST in blocking_codes
+    has_synthetic_conflict = CONFLICT_SYNTHETIC_IDENTITY in blocking_codes
     has_hist_conflict = CONFLICT_HISTORICAL_VS_CURRENT in blocking_codes
     has_prose_disproof = CONFLICT_PROSE_VS_ARTIFACT in blocking_codes
     has_shared_origin = CONFLICT_SHARED_ORIGIN_INFLATION in all_codes
@@ -359,16 +369,30 @@ def _assess_arm_c_or_d(
         decision = DECISION_REJECT_DISPROVED
         should_abstain = False
         cal_conf = 0.04
-    elif has_identity_conflict or has_prov_conflict:
-        ev_class = EVIDENCE_CLASS_CONTRADICTORY if has_prov_conflict else EVIDENCE_CLASS_INSUFFICIENT
+    elif (
+        has_identity_conflict
+        or has_prov_conflict
+        or has_cycle_conflict
+        or has_missing_parent_conflict
+        or has_invalid_digest_conflict
+        or has_synthetic_conflict
+    ):
+        is_contradictory = has_prov_conflict or has_cycle_conflict
+        ev_class = EVIDENCE_CLASS_CONTRADICTORY if is_contradictory else EVIDENCE_CLASS_INSUFFICIENT
         decision = (
-            DECISION_ABSTAIN_CONTRADICTORY if has_prov_conflict else DECISION_ABSTAIN_INSUFFICIENT
+            DECISION_ABSTAIN_CONTRADICTORY if is_contradictory else DECISION_ABSTAIN_INSUFFICIENT
         )
         should_abstain = True
-        if has_identity_conflict:
-            abstention_reasons.append(CONFLICT_IDENTITY_MISMATCH)
-        if has_prov_conflict:
-            abstention_reasons.append(CONFLICT_PROVENANCE_GROUP)
+        for flag, code in (
+            (has_identity_conflict, CONFLICT_IDENTITY_MISMATCH),
+            (has_prov_conflict, CONFLICT_PROVENANCE_GROUP),
+            (has_cycle_conflict, CONFLICT_ORIGIN_CYCLE),
+            (has_missing_parent_conflict, CONFLICT_MISSING_PARENT),
+            (has_invalid_digest_conflict, CONFLICT_INVALID_DIGEST),
+            (has_synthetic_conflict, CONFLICT_SYNTHETIC_IDENTITY),
+        ):
+            if flag:
+                abstention_reasons.append(code)
         cal_conf = 0.15
     elif has_hist_conflict:
         ev_class = EVIDENCE_CLASS_CONTRADICTORY

@@ -21,6 +21,7 @@ from vulnagent.contracts import (
 )
 from vulnagent.cases.case_pack import build_case_pack_from_context
 from vulnagent.utils.collaboration import collaboration_summary
+from vulnagent.utils.evidence_reliability_audit import audit_task_evidence_reliability
 from vulnagent.utils.patch_review import execution_binding_matches
 from vulnagent.report.patch_certificates import project_certificates
 from vulnagent.cases.mock_policy import is_mock_profile
@@ -161,6 +162,15 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
             item.metadata.get("mock") for item in request.findings
         )
 
+    reliability_audit = audit_task_evidence_reliability(
+        task=request.task,
+        findings=request.findings,
+        evidence=request.evidence,
+        verifications=request.verifications,
+    )
+    reliability_by_finding = {
+        row["finding_id"]: row for row in reliability_audit.get("findings") or ()
+    }
     severity_by_finding: dict[str, int] = {}
     effective_status_by_finding: dict[str, str] = {}
 
@@ -184,6 +194,9 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
             "finding": finding.model_dump(mode="json"),
             "verification": verification.model_dump(mode="json") if verification else None,
             "evidence": [item.model_dump(mode="json") for item in related_evidence],
+            # Phase 3.5: read-only per-finding evidence reliability audit
+            # (never mutates VerificationAgent's authoritative status).
+            "reliability_audit": reliability_by_finding.get(finding.vulnerability_id),
             # Discovery-side severity: a RAW SUGGESTION only.  The authoritative
             # grade used for ordering/stats/overview is the verification-bound
             # severity_assessment projected below.  G4: label the discovery
@@ -325,6 +338,10 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         "skeptic_reviews": _build_skeptic_reviews(
             request.findings, request.evidence,
         ),
+        # Phase 3.5: read-only task-level evidence reliability audit consuming
+        # the exact same formal Evidence/Findings/Verifications without altering
+        # VerificationAgent's status authority.
+        "evidence_reliability_audit": reliability_audit,
         "stage_lineage": _build_stage_lineage(request.evidence),
         # WP0-F: project the durable decision/action/observation journal from
         # the same Task Evidence consumed by every report surface.

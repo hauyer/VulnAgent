@@ -8,6 +8,7 @@ from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Task
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_message_id
+from vulnagent.utils.evidence_reliability_audit import audit_task_evidence_reliability
 from vulnagent.utils.collaboration import (
     QUALITY_ACTION_DOCUMENT_LIMITATION,
     QUALITY_ACTION_REFRESH_EVIDENCE,
@@ -201,6 +202,12 @@ class ReviewerAgent(BaseAgent):
                 "subject_id": subject_id,
                 "evidence_ids": list(issue.evidence_ids),
             })
+        reliability_audit = audit_task_evidence_reliability(
+            task=task,
+            findings=context.findings,
+            evidence=context.evidence,
+            verifications=context.verifications,
+        )
         message = AgentMessage(
             message_id=message_id,
             task_id=task.task_id,
@@ -218,6 +225,7 @@ class ReviewerAgent(BaseAgent):
                 "issues": [issue.as_dict() for issue in issues],
                 "blocking_count": len(notes),
                 "advisory_count": len(advisory_notes),
+                "evidence_reliability_audit": reliability_audit,
             },
             evidence_ids=sorted(evidence_ids),
         )
