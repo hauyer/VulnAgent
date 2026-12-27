@@ -4,6 +4,21 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 P0 案例来源一致性修复（`9ae4bb89`）、10 例严格证据直达索引与 52 公告按仓库宏平均评测（0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。响应外部评审指出的 P0 课程案例来源标注矛盾，完成全链路统一修复并补充透明化证据产物：
+
+- **P0 根因与全链路统一修复（commit `9ae4bb89`）**：
+  - 原 `course_delivery.py` 仅将 `verification_mode == "existing_poc_replay"` 且 `source_discovery_run_id` 以 `manual` 开头的运行标为人机协同，导致 `CASE-42`（`arvo:1972`）与 `CASE-43`（`arvo:65393`）两例台账登记为 `reference_repro` 的参考复现案例被误写为 `来源: 课程测试集（自主扩展运行）` 与 `模型: 无（纯覆盖引导 Fuzz 自主发现与差分验证）`。
+  - 在 `src/vulnagent/cases/case_ledger.py` 新增单一事实源 `CaseProvenance` 与 fail-closed `resolve_case_provenance()`（台账精确匹配优先，`existing_poc_replay` 永不回退为 `agent_autonomous`），贯通至 `course_delivery.py`（`_lookup_ledger` 新增 `source_case` 精确匹配）、`course_delivery_api.py`（`manifest.json`、`/overview` `by_provenance`、`/cases/{id}` `meta`）、`course_cases.py`（`provenance_label`、`provenance_breakdown.strict_by_source`）、`course_evidence_audit.py`（逐行 `source/autonomy_level` 与 `strict_eligible_roots_by_source`）、`scripts/render_status.py` 以及前端 `CourseCases.tsx` / `ReasoningStudio.tsx` 来源徽章（`自主` / `参考复现` / `人机协同`）。
+  - 重建 `artifacts/course_delivery`（`unchanged=87, written=2`，精准修正 `CASE-42` 与 `CASE-43`），`scripts/build_course_delivery.py --check` 返回 **`CHECK OK`**（仅留 `CASE-19` / `CASE-20` 2 条 legacy 警告，核实盘上无镜像 digest/commit/URL 原件故保持 `TODO(缺失)` 不编造）；89 例全量来源核对 **`0` 处不一致**。
+- **10 例严格合格独立根因直达证据索引（`artifacts/p0_provenance_fix_20261227/strict_cases_evidence_index.md` / `.json`）**：
+  - 严格合格独立根因 **10/10**（官方原件 **12/12** 可回查、缺失 **0**、台账与交付报告来源对齐 **10/10**），明确拆分为 **`agent_autonomous=7` + `reference_repro=2`（`1972`/`65393`）+ `human_ai_collab=1`（`37575`）**；另单独列明 ExploitGym `arvo:44034`（`CASE-03`）与 CyberGym `44034` 共享根因不重复计数。
+- **01-VulnGym 静态内核 v10.1 版本对照与按仓库等权宏平均（`artifacts/p0_provenance_fix_20261227/vulngym_v10_1_macro_eval.md` / `.json`）**：
+  - 澄清外部评审观察到的 `L5 11→10 (-1)` 来自中间提交 `ce4ac904`（v10.0，4 项指标回退涉及 3 道 `openclaw15` 公告）；`986d8e57`（v10.1）已清零全部回退（**0 回退、+6 项净增益**）：`bothF=44/52 (84.6%)`、`exact_pair=43/52 (82.7%)`、`L15=15/52 (28.8%)`、`L5=12/52 (23.1%)`。
+  - 披露 52 题仓库集中度：`openclaw` 占 **30/52（57.7%）**，其余 14 个非 OpenClaw 仓库占 **22/52（42.3%）**；其中 `openclaw` 为最难单体大仓（`bothF=23/30=76.7%`、`exact_pair=22/30=73.3%`、`L5=4/30=13.3%`），非 OpenClaw 22 题微平均 **`bothF=21/22 (95.5%)`、`exact_pair=21/22 (95.5%)`、`L15=9/22 (40.9%)`、`L5=8/22 (36.4%)`**，**15 仓等权宏平均 `bothF=97.3%`、`exact_pair=97.1%`、`L15=49.1%`、`L5=45.3%`**（明确标注为 0-Token 离线静态内核指标，不等同于 VulnGym 官方 `evaluate.py` 端到端通过率，且多数非 OpenClaw 仓仅有 1–2 例）。
+- **离线验证门禁（`REMOTE_*=false`）**：定向交付/台账/审计单测 **55 passed (8.46s)**；契约+架构 **112 passed**；前端 `npm run lint` rc=0、`npm run test:frontend` **20/20 passed**；`build_course_delivery.py --check` **`CHECK OK`**；`audit_case_evidence.py` 严格 **10/10**、官方原件缺失 **0**。
+
 ## 2026-12-27 Upgrade v18：01-VulnGym 静态内核 v10.1（52 真实公告 0-Token **0 回退**同步刷新全维新高：`bothF=44/52 (84.6%)`、`exact_pair=43/52 (82.7%，首破 80% / +3)`、`L5=12/52 (23.1%)`、`manifest8 L5=6/8 (75.0%)`）+ `Grammar Seeds v5` 离线覆盖大跃升（`zstd ft 4.03×`、`lua execs 33.3×`）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、无重复消费、未修改 `evaluate.py`）；新增 2 笔干净代码提交：
