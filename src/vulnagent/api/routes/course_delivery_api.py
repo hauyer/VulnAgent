@@ -326,6 +326,14 @@ def _patch_certificates(root: Path, *, case_dir: Path | None = None) -> dict[str
         if diff.is_file():
             payload["diff_preview"] = _read_text(diff, limit=4000)
             payload["diff_source"] = diff.relative_to(root).as_posix()
+        if "stress" not in payload:
+            for stress_name in ("stress.json", "stress_v3.json"):
+                stress_path = path.parent / stress_name
+                stress_data = _read_json(stress_path)
+                if isinstance(stress_data, dict):
+                    payload["stress"] = stress_data
+                    payload["stress_source"] = stress_path.relative_to(root).as_posix()
+                    break
         certificates.append(payload)
     result = project_certificates(certificates, source=source)
     result["unreadable_count"] = unreadable

@@ -7,6 +7,11 @@ import hashlib
 import json
 from typing import Any
 
+from vulnagent.utils.patch_acceptance import (
+    classify_stress_evidence,
+    evaluate_unified_patch_acceptance,
+    resolve_missing_originals,
+)
 from vulnagent.utils.patch_review import patch_review, sha256_identity
 
 _PROJECTION_POLICY = "patch-review/2"
@@ -16,58 +21,34 @@ _ACCEPTANCE_PROJECTION = "acceptance-projection/1"
 
 def _missing_originals(row: dict[str, Any]) -> list[str]:
     """List original artifacts a consumer cannot re-open from this record."""
-    missing: list[str] = []
-    for field in (
-        "certificate_path",
-        "evidence_id",
-        "patch_sha256",
-        "poc_sha256",
-        "vuln_build_sha256",
-        "patched_build_sha256",
-    ):
-        value = row.get(field)
-        if not isinstance(value, str) or not value.strip():
-            missing.append(field)
-    behavior = row.get("behavior_regression")
-    acceptance = behavior.get("acceptance") if isinstance(behavior, dict) else None
-    if not (
-        isinstance(acceptance, dict)
-        and acceptance.get("status") == "verified"
-        and acceptance.get("accepted") is True
-        and acceptance.get("functional_validation") is True
-    ):
-        missing.append("behavior_receipt")
-    if isinstance(acceptance, dict):
-        errors = acceptance.get("errors")
-        if isinstance(errors, list):
-            for error in errors:
-                text = str(error)
-                if "input" in text and "observation_input" not in missing:
-                    missing.append("observation_input")
-                elif "output" in text and "observation_output" not in missing:
-                    missing.append("observation_output")
-                elif "log" in text and "observation_log" not in missing:
-                    missing.append("observation_log")
-    return missing
+    return list(resolve_missing_originals(row))
 
 
 def _strict_verified(row: dict[str, Any]) -> bool:
-    """Current pass whose acceptance-bearing originals are all present."""
+    """Single canonical P3 strict acceptance verdict shared across entrypoints."""
     if row.get("verified") is not True:
         return False
-    missing = set(_missing_originals(row))
+    acceptance = evaluate_unified_patch_acceptance(row)
+    if not acceptance.strict_verified:
+        return False
+    missing = set(acceptance.missing_originals)
     return not missing.intersection({
         "behavior_receipt",
         "observation_input",
         "observation_output",
         "observation_log",
+        "receipt_build_match",
+        "stress_test",
     })
 
 
 def _acceptance_projection(row: dict[str, Any]) -> dict[str, Any]:
     """Separate what was claimed historically from what the current policy proves."""
-    missing = _missing_originals(row)
+    acceptance = evaluate_unified_patch_acceptance(row)
+    missing = list(acceptance.missing_originals)
     verified = row.get("verified") is True
+    strict_ok = _strict_verified(row)
+    stress_ev = classify_stress_evidence(row)
     return {
         "schema": _ACCEPTANCE_PROJECTION,
         "historical_claim": {
@@ -78,12 +59,16 @@ def _acceptance_projection(row: dict[str, Any]) -> dict[str, Any]:
             "review_status": row.get("review_status", "unverified"),
             "verified": verified,
             "fix_validated": row.get("fix_validated") is True,
-            # A legacy receipt without a strict behavior-receipt block remains
-            # readable as compatibility evidence, but is not a current strict
-            # acceptance.  Keep both facts visible instead of silently choosing.
-            "strict_verified": _strict_verified(row),
+            # Unified strict P3 gate: requires verified behavior receipt,
+            # build/receipt identity match, clean LSan, semantic audit, and
+            # clean patch-stress verdict.  Missing/unavailable stress stays
+            # visible in ``missing_originals`` and never promotes to strict.
+            "strict_verified": strict_ok,
+            "stress_status": stress_ev.status,
+            "behavior_validation_tier": acceptance.behavior_validation_tier,
             "reasons": list(row.get("review_reasons") or []),
         },
+        "unified_acceptance": acceptance.as_dict(),
         "missing_originals": missing,
     }
 
@@ -207,7 +192,7 @@ def project_certificates(records: list[dict[str, Any]], *, source: str) -> dict[
         item["target"] = candidate
         # Paths and previews are locations, not independent observations.
         basis = {k: v for k, v in item.items() if k not in {
-            "round", "certificate_path", "logs", "diff_preview", "diff_source", "evidence_id",
+            "round", "certificate_path", "logs", "diff_preview", "diff_source", "stress_source", "evidence_id",
         }}
         digest = hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
         if digest in unique:

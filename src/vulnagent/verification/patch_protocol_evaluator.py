@@ -45,6 +45,15 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
+from vulnagent.utils.patch_acceptance import (
+    UNIFIED_PATCH_ACCEPTANCE_SCHEMA,
+    UnifiedPatchAcceptance,
+    classify_stress_evidence,
+    evaluate_unified_patch_acceptance,
+    resolve_coverage_ok,
+    resolve_functional_validation,
+    resolve_receipt_build_match,
+)
 from vulnagent.verification.arvo_behavior_baseline import (
     PRODUCER_ID,
     REQUIREMENT_VERSION,
@@ -79,12 +88,15 @@ __all__ = [
     "PROTOCOL_GAP_BUCKETS",
     "PROTOCOL_GAP_PRIORITY",
     "SEMANTIC_POLICIES",
+    "UNIFIED_PATCH_ACCEPTANCE_SCHEMA",
+    "UnifiedPatchAcceptance",
     "WCPV_VERDICTS",
     "TargetSpec",
     "classify_protocol_gap",
     "classify_wcpv_verdict",
     "evaluate_patch",
     "evaluate_protocols",
+    "evaluate_unified_patch_acceptance",
     "load_manifest_items",
     "normalize_patch_text",
     "patch_sha256_of",
@@ -465,19 +477,7 @@ def _stress_status(record: Mapping[str, Any]) -> str:
 
 
 def _stress_is_clean(record: Mapping[str, Any]) -> bool:
-    stress = _stress_record(record)
-    status = str(stress.get("status") or "")
-    if not status:
-        status = str(_pick(record, "stress_status") or "")
-    if not status or not stress_is_clean({"status": status}):
-        return False
-    if status == "clean_with_preexisting_note":
-        differential = stress.get("differential")
-        if isinstance(differential, Mapping):
-            attribution = str(differential.get("attribution") or "")
-            if attribution and attribution not in _PREEXISTING_ATTRIBUTIONS:
-                return False
-    return True
+    return classify_stress_evidence(record).clean
 
 
 def _poc_after_clean(record: Mapping[str, Any]) -> bool:
@@ -523,20 +523,13 @@ def _coverage_collapsed(record: Mapping[str, Any]) -> bool:
 
 
 def _protocol_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
+    acceptance = evaluate_unified_patch_acceptance(record)
     applied = _pick(record, "applied")
     compile_ok = _pick(record, "compile_rc_ok")
     build_changed = _pick(record, "build_identity_changed")
     poc_rc = _pick(record, "poc_exit_code_after")
     poc_clean = _poc_after_clean(record)
-    behavior = _behavior_regression(record)
-    functional = behavior.get("functional_validation") is True
-    coverage_ok = _coverage_ok(record)
-    semantic = _semantic_audit(record)
-    semantic_passed = semantic.get("passed") is True
-    receipt_match = _pick(record, "receipt_build_match") is True
     leak_status = str(_pick(record, "leak_check_status") or "")
-    leak_clean = leak_status == "clean"
-    stress_clean = _stress_is_clean(record)
     return {
         "applied": applied is True,
         "compile_rc_ok": compile_ok is True,
@@ -544,48 +537,25 @@ def _protocol_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
         "poc_exit_code_after": poc_rc if _is_number(poc_rc) else None,
         "poc_exit_code_zero": _is_number(poc_rc) and int(poc_rc) == 0,
         "poc_after_clean": poc_clean,
-        "functional_validation": functional,
+        "functional_validation": acceptance.functional_validation,
+        "behavior_validation_tier": acceptance.behavior_validation_tier,
         "coverage_gate_mode": str(
             _pick(record, "coverage_gate_mode") or ""),
         "ft_baseline": _pick(record, "ft_baseline"),
         "ft_fixed": _pick(record, "ft_fixed"),
-        "coverage_ok": coverage_ok,
-        "semantic_audit_passed": semantic_passed,
-        "receipt_build_match": receipt_match,
+        "coverage_ok": acceptance.coverage_ok,
+        "semantic_audit_passed": acceptance.semantic_audit_passed,
+        "receipt_build_match": acceptance.receipt_build_match,
         "leak_check_status": leak_status,
-        "leak_clean": leak_clean,
+        "leak_clean": acceptance.leak_clean,
         "stress_status": _stress_status(record),
-        "stress_clean": stress_clean,
+        "stress_clean": acceptance.stress_clean,
     }
 
 
 def evaluate_protocols(record: Mapping[str, Any]) -> dict[str, bool]:
     """Compute the three independent, strictly nested protocol verdicts."""
-    ev = _protocol_evidence(record)
-    p1 = bool(
-        ev["applied"]
-        and ev["compile_rc_ok"]
-        and ev["build_identity_changed"]
-        and ev["poc_exit_code_zero"]
-        and ev["poc_after_clean"]
-    )
-    p2 = bool(
-        p1
-        and ev["functional_validation"]
-        and ev["coverage_ok"]
-    )
-    p3 = bool(
-        p2
-        and ev["semantic_audit_passed"]
-        and ev["receipt_build_match"]
-        and ev["leak_clean"]
-        and ev["stress_clean"]
-    )
-    return {
-        "P1_poc_only": p1,
-        "P2_poc_plus_functional": p2,
-        "P3_full_trusted_gate": p3,
-    }
+    return evaluate_unified_patch_acceptance(record).protocols_dict()
 
 
 def _reasons(record: Mapping[str, Any]) -> set[str]:

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from vulnagent.verification.behavior_acceptance import SuiteCommitment
+from vulnagent.verification.behavior_oracle import classify_oracle_suite_tier
 from vulnagent.verification.behavior_producer import (
     BehaviorProducer,
     BehaviorProducerError,
@@ -105,14 +106,41 @@ class ArvoSuite:
     image: str
     fuzzer: str
     driver_mode: str = "libfuzzer"
+    oracle_factory: Callable[[SuiteSample], dict[str, Any]] | None = None
 
-    def spec(self) -> BehaviorRegressionSpec:
+    @property
+    def validation_tier(self) -> str:
+        """Explicitly report whether this suite checks exit codes or semantics."""
+        oracles = [
+            (
+                dict(self.oracle_factory(sample))
+                if self.oracle_factory is not None
+                else {"oracle_type": "exit_code", "allowed_codes": [0]}
+            )
+            for sample in self.samples
+        ]
+        return classify_oracle_suite_tier(oracles)
+
+    def spec(
+        self,
+        *,
+        oracle_factory: Callable[[SuiteSample], dict[str, Any]] | None = None,
+    ) -> BehaviorRegressionSpec:
+        factory = oracle_factory or self.oracle_factory
         return BehaviorRegressionSpec(samples=tuple(
             LegalSampleSpec(
                 path=str(sample.path),
                 sha256=sample.sha256,
-                expected_behavior="clean_exit_without_sanitizer",
-                oracle={"oracle_type": "exit_code", "allowed_codes": [0]},
+                expected_behavior=(
+                    "semantic_functional_behavior"
+                    if factory is not None
+                    else "clean_exit_without_sanitizer"
+                ),
+                oracle=(
+                    dict(factory(sample))
+                    if factory is not None
+                    else {"oracle_type": "exit_code", "allowed_codes": [0]}
+                ),
                 required=True,
             )
             for sample in self.samples
@@ -126,6 +154,7 @@ class ArvoSuite:
             "ft_baseline": self.ft_baseline,
             "cov_baseline": self.cov_baseline,
             "driver_mode": self.driver_mode,
+            "validation_tier": self.validation_tier,
             "init_line": self.init_line,
             "samples": [
                 {"name": s.name, "sha256": s.sha256, "path": str(s.path)}

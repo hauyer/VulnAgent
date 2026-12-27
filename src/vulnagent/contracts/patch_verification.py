@@ -106,17 +106,20 @@ class PatchVerificationOutcome:
     replay_clean: bool | None = None
     regression_gates: dict[str, bool | None] = field(default_factory=dict)
     behavior_regression: dict[str, Any] = field(default_factory=dict)
+    stress: dict[str, Any] = field(default_factory=dict)
+    strict_verified: bool = False
     rounds_attempted: int = 0
     round_summaries: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """Read-only projection; field names mirror ``patch-certificate/1``."""
-        return {
+        payload = {
             "schema": PATCH_CERTIFICATE_SCHEMA,
             "candidate_id": self.candidate_id,
             "simulated": self.simulated,
             "applied": self.applied,
             "verified": self.verified,
+            "strict_verified": bool(self.strict_verified),
             "fix_validated": self.fix_validated,
             "patch_sha256": self.patch_sha256,
             "poc_sha256": self.poc_sha256,
@@ -143,6 +146,9 @@ class PatchVerificationOutcome:
             "rounds_attempted": int(self.rounds_attempted),
             "round_summaries": [dict(item) for item in self.round_summaries],
         }
+        if self.stress:
+            payload["stress"] = dict(self.stress)
+        return payload
 
 
 @runtime_checkable

@@ -37,9 +37,26 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Mapping, Protocol, runtime_checkable
 
 from vulnagent.utils.patch_review import sha256_identity
+from vulnagent.verification.semantic_behavior_oracles import (
+    ORACLE_KIND_ARCHIVE_OUTPUT,
+    ORACLE_KIND_CLI_SIDE_EFFECT,
+    ORACLE_KIND_DATA_TRANSFORM,
+    ORACLE_KIND_DOCUMENT_OUTPUT,
+    ORACLE_KIND_IMAGE_OUTPUT,
+    ORACLE_KIND_XML_OUTPUT,
+    ArchiveOutputOracle,
+    CliSideEffectOracle,
+    DataTransformOracle,
+    DocumentOutputOracle,
+    ImageOutputOracle,
+    XmlOutputOracle,
+    build_semantic_oracle,
+    classify_oracle_suite_tier,
+    snapshot_workspace,
+)
 
 __all__ = [
     "OracleStatus",
@@ -52,13 +69,27 @@ __all__ = [
     "OutputFileOracle",
     "ProtocolResponseOracle",
     "TargetTestSuiteOracle",
+    "ImageOutputOracle",
+    "XmlOutputOracle",
+    "ArchiveOutputOracle",
+    "DocumentOutputOracle",
+    "DataTransformOracle",
+    "CliSideEffectOracle",
     "build_oracle",
+    "classify_oracle_suite_tier",
     "evaluate_oracle_suite",
+    "snapshot_workspace",
     "ORACLE_KIND_EXIT_CODE",
     "ORACLE_KIND_JSON_OUTPUT",
     "ORACLE_KIND_OUTPUT_FILE",
     "ORACLE_KIND_PROTOCOL_RESPONSE",
     "ORACLE_KIND_TARGET_TEST_SUITE",
+    "ORACLE_KIND_IMAGE_OUTPUT",
+    "ORACLE_KIND_XML_OUTPUT",
+    "ORACLE_KIND_ARCHIVE_OUTPUT",
+    "ORACLE_KIND_DOCUMENT_OUTPUT",
+    "ORACLE_KIND_DATA_TRANSFORM",
+    "ORACLE_KIND_CLI_SIDE_EFFECT",
 ]
 
 ORACLE_KIND_EXIT_CODE = "exit_code"
@@ -95,6 +126,10 @@ class RunObservation:
     return_code: int | None
     stdout: str = ""
     stderr: str = ""
+    input_id: str = ""
+    produced_bytes: Mapping[str, bytes] = field(default_factory=dict)
+    workspace_before: Mapping[str, str] = field(default_factory=dict)
+    workspace_after: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,6 +560,15 @@ def build_oracle(spec: dict[str, Any]) -> BehaviorOracle:
         return TargetTestSuiteOracle(
             expected_exit_code=int(spec.get("expected_exit_code", 0)),
         )
+    if kind in {
+        ORACLE_KIND_IMAGE_OUTPUT,
+        ORACLE_KIND_XML_OUTPUT,
+        ORACLE_KIND_ARCHIVE_OUTPUT,
+        ORACLE_KIND_DOCUMENT_OUTPUT,
+        ORACLE_KIND_DATA_TRANSFORM,
+        ORACLE_KIND_CLI_SIDE_EFFECT,
+    }:
+        return build_semantic_oracle(spec)
     raise ValueError(f"unknown behavior oracle type: {kind!r}")
 
 

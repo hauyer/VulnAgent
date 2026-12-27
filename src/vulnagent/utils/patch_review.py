@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from vulnagent.utils.patch_acceptance import classify_stress_evidence
+
 
 def sha256_identity(value: object) -> str:
     """Canonical SHA-256 or an empty string for missing/invalid identities."""
@@ -171,6 +173,9 @@ def patch_review(payload: dict[str, Any]) -> tuple[str, list[str]]:
             rejected.append("functional_regression")
     if payload.get("new_crashes_on_fixed") is True or any(v is False for v in gates.values()):
         rejected.append("regression_gate_failed")
+    stress_ev = classify_stress_evidence(payload)
+    if stress_ev.rejected:
+        rejected.append(f"stress_failed:{stress_ev.status or stress_ev.reason}")
     if rejected:
         return "rejected", rejected
     missing = []
@@ -207,6 +212,8 @@ def patch_review(payload: dict[str, Any]) -> tuple[str, list[str]]:
         missing.append("regression_exit")
     if not behavior_supported(payload):
         missing.append("normal_behavior")
+    if stress_ev.unattributed:
+        missing.append("stress_stateful_unverified")
     if not missing:
         return "verified", []
     return ("partial" if partial else "unverified"), missing

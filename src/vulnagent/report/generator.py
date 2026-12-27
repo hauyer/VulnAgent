@@ -2148,8 +2148,14 @@ def _patch_certificate_block(
         **{key: payload.get(key) for key in (
             "applied", "verified", "fix_validated", "compile_rc_ok", "baseline_confirmed",
             "regression_exit_code", "behavior_regression", "replay_clean", "regression_gates",
-            "new_crashes_on_fixed", "run_id",
+            "new_crashes_on_fixed", "run_id", "driver_mode", "coverage_gate_mode",
+            "receipt_build_match", "stress_status",
         )},
+        **(
+            {"stress": dict(payload["stress"])}
+            if isinstance(payload.get("stress"), dict)
+            else {}
+        ),
         "patch_sha256": payload.get("patch_sha256", ""),
         "poc_sha256": payload.get("poc_sha256", ""),
         "vuln_build_sha256": payload.get("vuln_build_sha256", ""),

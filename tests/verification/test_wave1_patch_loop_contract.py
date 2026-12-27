@@ -662,7 +662,7 @@ def test_stress_failure_stack_is_injected_into_next_round(
     assert "ERROR: AddressSanitizer: SEGV" in feedback
     assert "frame_0" in feedback and "frame_4" in feedback
     assert "frame_5" not in feedback
-    assert "Layer B ERROR + top 5 frames" in feedback
+    assert "Layer B ERROR + top 8 frames" in feedback
     assert "plist_new_key" in feedback
     assert round2_kwargs.get("require_probe") is False
 

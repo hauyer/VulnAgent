@@ -248,6 +248,10 @@ def build_legal_sample_result(
         return_code=outcome.return_code,
         stdout=outcome.stdout or "",
         stderr=outcome.stderr or "",
+        input_id=str(getattr(outcome, "input_id", "") or path),
+        produced_bytes=dict(getattr(outcome, "produced_bytes", {}) or {}),
+        workspace_before=dict(getattr(outcome, "workspace_before", {}) or {}),
+        workspace_after=dict(getattr(outcome, "workspace_after", {}) or {}),
     )
     own_oracle = recorded.get("oracle")
     specs: list[dict[str, Any]] = []
@@ -320,6 +324,7 @@ class BehaviorReceipt:
     observation_manifest_sha256: str = ""
     schema: str = BEHAVIOR_RECEIPT_SCHEMA
     driver_mode: str = "libfuzzer"
+    validation_tier: str = ""
 
     def __post_init__(self) -> None:
         indices = tuple(self.required_indices)
@@ -330,7 +335,7 @@ class BehaviorReceipt:
 
     def as_dict(self) -> dict[str, Any]:
         """Preserve producer identity instead of stamping the requested candidate."""
-        return {
+        payload = {
             **aggregate_legal_regression(list(self.results)),
             "schema": self.schema,
             "task_id": self.task_id,
@@ -343,6 +348,9 @@ class BehaviorReceipt:
             "required_indices": list(self.required_indices),
             "driver_mode": str(self.driver_mode or "libfuzzer"),
         }
+        if self.validation_tier:
+            payload["validation_tier"] = str(self.validation_tier)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)

@@ -37,6 +37,7 @@ from vulnagent.verification.behavior_acceptance import (
     SuiteCommitment,
     strict_suite_commitment,
 )
+from vulnagent.verification.behavior_oracle import classify_oracle_suite_tier
 from vulnagent.verification.behavior_receipts import publish_acceptance_bundle
 from vulnagent.verification.behavior_regression import (
     BEHAVIOR_RECEIPT_SCHEMA,
@@ -116,12 +117,18 @@ class BehaviorRunResult:
     stdout: bytes = b""
     stderr: bytes = b""
     produced_files: Mapping[str, bytes] = field(default_factory=dict)
+    input_id: str = ""
+    workspace_before: Mapping[str, str] = field(default_factory=dict)
+    workspace_after: Mapping[str, str] = field(default_factory=dict)
 
 
 class _OracleOutcome:
     """Duck-typed outcome accepted by ``build_legal_sample_result``."""
 
-    __slots__ = ("executed", "timed_out", "return_code", "stdout", "stderr")
+    __slots__ = (
+        "executed", "timed_out", "return_code", "stdout", "stderr",
+        "input_id", "produced_bytes", "workspace_before", "workspace_after",
+    )
 
     def __init__(self, result: BehaviorRunResult) -> None:
         self.executed = bool(result.executed)
@@ -129,6 +136,10 @@ class _OracleOutcome:
         self.return_code = result.return_code
         self.stdout = result.stdout.decode("utf-8", errors="replace")
         self.stderr = result.stderr.decode("utf-8", errors="replace")
+        self.input_id = str(result.input_id or "")
+        self.produced_bytes = dict(result.produced_files or {})
+        self.workspace_before = dict(result.workspace_before or {})
+        self.workspace_after = dict(result.workspace_after or {})
 
 
 RunnerFn = Callable[[Path, float], BehaviorRunResult]
@@ -362,6 +373,10 @@ class BehaviorProducer:
             samples=tuple(records),
             published=True,
         )
+        validation_tier = classify_oracle_suite_tier([
+            sample.oracle for sample in spec.required_samples
+            if isinstance(sample.oracle, Mapping)
+        ])
         receipt = BehaviorReceipt(
             candidate_id=commitment.candidate_id,
             patched_build_sha256=binding.patched_build_sha256,
@@ -374,6 +389,7 @@ class BehaviorProducer:
             observation_manifest_sha256=manifest.digest(),
             schema=BEHAVIOR_RECEIPT_SCHEMA,
             driver_mode=self.driver_mode,
+            validation_tier=validation_tier,
         )
         expected = BehaviorExpectation(
             task_id=commitment.task_id,

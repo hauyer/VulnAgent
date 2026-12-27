@@ -26,10 +26,16 @@ from vulnagent.contracts.patch_verification import (
     PatchVerificationOutcome,
     PatchVerificationRequest,
 )
+from vulnagent.utils.patch_acceptance import (
+    UnifiedPatchAcceptance,
+    evaluate_unified_patch_acceptance,
+)
 
 __all__ = [
     "ContainerPatchVerificationAdapter",
     "SimulatedPatchVerification",
+    "UnifiedPatchAcceptance",
+    "evaluate_unified_patch_acceptance",
     "load_patch_certificate",
 ]
 
@@ -397,9 +403,13 @@ class ContainerPatchVerificationAdapter:
                 )
                 last = outcome
                 poc_clear = poc_is_clear(outcome)
-                stress_record: dict[str, object] | None = None
-                if (self.stress_evaluator is not None and poc_clear
-                        and outcome.leak_check_status == "clean"):
+                stress_record: dict[str, object]
+                if self.stress_evaluator is None:
+                    stress_record = {
+                        "status": "unavailable",
+                        "reason": "stress_evaluator_not_configured",
+                    }
+                elif poc_clear and outcome.leak_check_status == "clean":
                     try:
                         observed = self.stress_evaluator(
                             request=request,
@@ -420,13 +430,48 @@ class ContainerPatchVerificationAdapter:
                             "status": "unavailable",
                             "reason": type(exc).__name__,
                         }
-                stress_clean = stress_is_clean(stress_record)
+                    (round_dir / "stress.json").write_text(
+                        json.dumps(stress_record, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                else:
+                    stress_record = {
+                        "status": "not_run",
+                        "reason": "preconditions_not_met",
+                    }
+                acceptance = evaluate_unified_patch_acceptance(
+                    outcome.as_dict(), stress=stress_record,
+                )
+                stress_clean = acceptance.stress_clean
                 accepted = bool(
                     outcome.applied and outcome.verified and outcome.fix_validated
                 )
+                if acceptance.stress_rejected:
+                    accepted = False
+                    outcome = replace(
+                        outcome,
+                        verified=False,
+                        fix_validated=False,
+                        strict_verified=False,
+                        stress=dict(stress_record),
+                        reasons=list(dict.fromkeys([
+                            *outcome.reasons,
+                            f"stress_failed:{acceptance.stress_status}",
+                        ])),
+                    )
+                    last = outcome
                 strict_hit = bool(
-                    accepted and self.stress_evaluator is not None and stress_clean
+                    accepted
+                    and self.stress_evaluator is not None
+                    and acceptance.strict_verified
                 )
+                if not acceptance.stress_rejected:
+                    outcome = replace(
+                        outcome,
+                        stress=dict(stress_record),
+                        strict_verified=strict_hit,
+                    )
+                    last = outcome
                 evaluation = PatchBeamEvaluation(
                     applied=bool(outcome.applied),
                     verified=bool(outcome.verified),
@@ -513,7 +558,8 @@ class ContainerPatchVerificationAdapter:
                     "certificate_path": outcome.certificate_path,
                     "reasons": list(outcome.reasons),
                     "feedback": feedback,
-                    "stress_status": str((stress_record or {}).get("status") or ""),
+                    "stress_status": acceptance.stress_status,
+                    "unified_acceptance": acceptance.as_dict(),
                     "incremental_kind": kind,
                     "deep_round": deep.enabled,
                     "request_options": dict(deep.request_options) if deep.enabled else {},
