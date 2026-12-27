@@ -4,6 +4,26 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 P0 可信验证统一与六类语义功能回归升级（`52d5a2ed`）、Fleet-12 原件复核与能力基线记分卡（0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。响应外部能力评审指出的两大 P0 断点（补丁严格验证多处分叉、功能回归停留在 `exit_code == 0`），完成工程落地与量化实测：
+
+- **Phase 1 — 统一可信补丁验收内核（commit `52d5a2ed`）**：
+  - 新增零跨界依赖的单一判定内核 `src/vulnagent/utils/patch_acceptance.py`（`unified-patch-acceptance/1`），统一定义 `P1_poc_only` / `P2_poc_plus_functional` / `P3_full_trusted_gate`（即 `strict_verified`）、`classify_stress_evidence()`、`resolve_receipt_build_match()`、`resolve_behavior_validation_tier()` 与 `resolve_missing_originals()`。
+  - 修复原 `report/patch_certificates.py::_strict_verified()` 与 `utils/patch_review.py::patch_review()` 忽略 `stress` 证据、以及 `report/generator.py::_patch_certificate_block()` 丢弃 `stress` 字段的缺陷；同步贯通至 `verification/patch_protocol_evaluator.py`、`verification/patch_port.py`（未配置 `stress_evaluator` 时显式记录 `unavailable` 且绝不给 `strict_verified`；执行后同步落盘 `stress.json`）、`contracts/patch_verification.py` 与 `api/routes/course_delivery_api.py`（自动加载同级 `stress.json` / `stress_v3.json`）。
+  - 新增 `tests/verification/test_unified_patch_acceptance.py`：12 组状态矩阵（含 `missing` / `unavailable` / `introduced_regression` / `bandaid_patch_bypassed` / `stateful_unverified_regression` / `patch_ineffective` / `receipt_build_mismatch`）跨 `patch_acceptance`、`patch_protocol_evaluator`、`patch_port`、`report/patch_certificates` 全部 **100% 一致**，缺失或失败证据误判 `strict_verified` 率为 **0%**。
+- **Fleet-12 原件统一严格复核（`artifacts/p0_trusted_verification_20261227/fleet_12_strict_patch_audit.md` / `.json`）**：
+  - 逐项回查 `fleet_15_defensive_closure_v8.json` 中声明 `full_3_layer` 的全部 12 靶（补齐 v8 中省略 `wcpv_source` 的 7 靶原件路径与 64 位 SHA-256）及 3 个非严格靶：
+  - **12/12 通过统一 P3 / `strict_verified=True`**（`patch-stress/3` 5 靶、`patch-stress/2` 7 靶），**三入口一致率 12/12 (100%)**，剥离 `stress.json` 后误判 `strict_verified` 为 **0/12 (0%)**；3 个非严格靶（`31541`/`65393`/`16541`）均保持 `strict_verified=False`（`65393` 为 `partial` / `ABSTAIN_UNATTRIBUTED_WITNESS`）。
+  - **诚实披露功能回归层级**：现有 12 个 ARVO 补丁的 `behavior-receipt/2` 全部标注为 `behavior_validation_tier="exit_code_only"`，绝不冒充语义功能验证。
+- **Phase 2 — 六类语义功能回归 Oracle 与 36 变异体基准（commit `52d5a2ed` + `artifacts/p0_trusted_verification_20261227/semantic_mutant_benchmark.md` / `.json`）**：
+  - 新增 `src/vulnagent/verification/semantic_behavior_oracles.py` 并注册进 `behavior_oracle.py` / `behavior_regression.py` / `behavior_producer.py` / `arvo_behavior_baseline.py`，覆盖 **6 类软件**：图像处理（`image_output`）、结构化 XML 解析（`xml_output`）、压缩归档（`archive_output`）、文档处理（`document_output`）、数据转换（`data_transform`）与带副作用 CLI（`cli_side_effect`，含工作区未声明写/删检测 `snapshot_workspace`），并显式区分 `exit_code_only` 与 `semantic` 验证层级。
+  - 在 **6 类软件 × 6 类故障补丁变异体（36 个故障补丁 + 6 个正常参考补丁 = 42 组）** 确定性基准上实测：正常参考补丁通过率 **6/6 (100%，误拒 0%)**；全部 36 个故障补丁拦截率 **36/36 (100.0%)**（仅退出码基线 **6/36 = 16.7%**）；其中 **30 个返回码=0 的伪修复变异体**（空输出、硬编码常量、截断输出、丢功能、未声明文件副作用）语义 Oracle 拦截 **30/30 (100.0%)** vs 仅退出码 **0/30 (0.0%)**。
+- **能力基线记分卡与离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 生成 `artifacts/p0_trusted_verification_20261227/capability_baseline_scorecard.md` / `.json`（Phase 1–2 实测值 + Phase 3–5 诚实标 `pending`）。
+  - `tests/verification` + `tests/unit/test_stage4_certificate_projections.py` + `tests/system/test_patch_verification_main_chain.py` + `tests/contracts` + `tests/architecture` + `tests/test_course_delivery.py` + `tests/unit/test_course_delivery_api.py`（修复既有 `test_wave1_patch_loop_contract.py` 过期 `top 5 frames` → `top 8 frames` 断言后）：**659 passed, 0 failed**；
+  - `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条既有 legacy 警告）；`experiments/course/audit_case_evidence.py`：严格 **10/10**、官方原件 **12/12**、缺失 **0**。
+
 ## 2026-12-27 答辩冲刺工程收口：核心巨石模块无行为变更拆分（`7d3df1dd`）、`artifacts/` 临时日志安全归档与一页答辩口径速查卡（0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。
