@@ -49,6 +49,7 @@ __all__ = [
     "SAMPLE_UNKNOWN",
     "sample_to_identity_entry",
     "build_legal_sample_result",
+    "evaluate_suite_level_semantics",
     "LegalSampleResult",
     "BehaviorReceipt",
     "BehaviorExpectation",
@@ -121,6 +122,7 @@ class BehaviorRegressionSpec:
     """The ordered legal-regression suite for one target."""
 
     samples: tuple[LegalSampleSpec, ...] = field(default=())
+    suite_relations: tuple[dict[str, Any], ...] = field(default=())
 
     def __iter__(self):  # pragma: no cover - trivial
         return iter(self.samples)
@@ -302,6 +304,282 @@ def build_legal_sample_result(
     )
 
 
+def _output_fingerprint(obs: behavior_oracle.RunObservation) -> str:
+    """Canonical digest over stdout + produced artifact bytes for one sample."""
+    h = hashlib.sha256()
+    h.update((obs.stdout or "").encode("utf-8", errors="replace"))
+    h.update(b"\x00")
+    produced = getattr(obs, "produced_bytes", None) or {}
+    for key in sorted(produced.keys()):
+        h.update(str(key).encode("utf-8"))
+        h.update(b"\x00")
+        h.update(bytes(produced[key]))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _oracle_requires_distinct(spec: dict[str, Any] | None) -> bool:
+    if not isinstance(spec, dict) or not spec:
+        return False
+    kind = str(spec.get("oracle_type") or spec.get("kind") or "").strip().lower()
+    if kind not in {
+        "image_output",
+        "xml_output",
+        "archive_output",
+        "document_output",
+        "data_transform",
+        "cli_side_effect",
+    }:
+        return False
+    return bool(spec.get("require_distinct_outputs", True))
+
+
+def evaluate_suite_level_semantics(
+    *,
+    spec: BehaviorRegressionSpec,
+    observations: list[behavior_oracle.RunObservation],
+    results: list[LegalSampleResult],
+    input_digests: list[str],
+    produced_files_by_index: list[dict[str, str | None]] | None = None,
+) -> tuple[list[LegalSampleResult], dict[str, Any]]:
+    """Run suite-level cross-sample semantic checks after per-sample oracles.
+
+    Catches cross-sample failures that per-sample evaluation cannot see:
+      1. hardcoded/constant outputs across distinct inputs (when
+         ``require_distinct_outputs=True``);
+      2. missing or duplicate sample identities (duplicate input bytes or
+         duplicate ``input_id`` on a multi-input distinct-output suite);
+      3. insufficient completed distinct required observations;
+      4. multi-observation re-evaluation of shared semantic oracle specs;
+      5. declared cross-sample ``suite_relations`` (e.g. ``outputs_distinct``,
+         ``output_size_monotonic``, ``all_required_distinct``).
+
+    When ``require_distinct_outputs=False`` (legitimate constant output),
+    constant-output checks are explicitly skipped to prevent false rejections.
+    """
+    updated = list(results)
+    checks: list[dict[str, Any]] = []
+    violations: list[str] = []
+    demote_fail: dict[int, list[str]] = {}
+    demote_unknown: dict[int, list[str]] = {}
+
+    required_indices = [i for i, s in enumerate(spec.samples) if s.required]
+    distinct_required = [
+        i for i in required_indices
+        if _oracle_requires_distinct(spec.samples[i].oracle)
+    ]
+
+    # 1. Cross-sample identity completeness, duplicate inputs, min count,
+    #    and constant-output check for required distinct-output semantic samples.
+    if len(distinct_required) >= 2:
+        seen_input_hashes: dict[str, int] = {}
+        seen_input_ids: dict[str, int] = {}
+        valid_outputs: dict[int, str] = {}
+        missing_id_indices: list[int] = []
+        dup_indices: list[int] = []
+
+        for idx in distinct_required:
+            obs = observations[idx] if idx < len(observations) else None
+            inp_hash = str(input_digests[idx] if idx < len(input_digests) else "").strip().lower()
+            inp_id = str(getattr(obs, "input_id", "") or "").strip() if obs is not None else ""
+            if not _is_sha256(inp_hash) or not inp_id:
+                missing_id_indices.append(idx)
+                demote_unknown.setdefault(idx, []).append("missing_sample_identity")
+                continue
+            if inp_hash in seen_input_hashes:
+                dup_indices.extend([seen_input_hashes[inp_hash], idx])
+            else:
+                seen_input_hashes[inp_hash] = idx
+            if inp_id in seen_input_ids:
+                dup_indices.extend([seen_input_ids[inp_id], idx])
+            else:
+                seen_input_ids[inp_id] = idx
+
+            res = updated[idx]
+            if (
+                obs is not None
+                and obs.executed is True
+                and obs.timed_out is False
+                and type(obs.return_code) is int
+                and res.status == SAMPLE_PASS
+            ):
+                valid_outputs[idx] = _output_fingerprint(obs)
+
+        if missing_id_indices:
+            msg = f"missing_sample_identity:{sorted(set(missing_id_indices))}"
+            violations.append(msg)
+            checks.append({"check": "sample_identity", "status": SAMPLE_UNKNOWN, "detail": msg})
+        elif dup_indices:
+            msg = f"duplicate_sample_identity:{sorted(set(dup_indices))}"
+            violations.append(msg)
+            checks.append({"check": "sample_identity", "status": SAMPLE_FAIL, "detail": msg})
+            for idx in set(dup_indices):
+                demote_fail.setdefault(idx, []).append(msg)
+        else:
+            checks.append({"check": "sample_identity", "status": SAMPLE_PASS, "detail": "unique"})
+
+        if len(valid_outputs) < 2 and len(valid_outputs) > 0:
+            # Partial pass on a distinct-output suite: cannot certify cross-sample distinctness
+            # when fewer than 2 required samples completed cleanly.
+            msg = f"insufficient_required_observations_for_distinctness:{len(valid_outputs)}/{len(distinct_required)}"
+            violations.append(msg)
+            checks.append({"check": "min_distinct_observations", "status": SAMPLE_UNKNOWN, "detail": msg})
+            for idx in valid_outputs:
+                demote_unknown.setdefault(idx, []).append(msg)
+        elif len(valid_outputs) >= 2:
+            distinct_out_count = len(set(valid_outputs.values()))
+            if distinct_out_count < 2:
+                msg = (
+                    "constant_output_across_distinct_inputs:"
+                    f"indices={sorted(valid_outputs.keys())}"
+                )
+                violations.append(msg)
+                checks.append({
+                    "check": "distinct_outputs_across_inputs",
+                    "status": SAMPLE_FAIL,
+                    "detail": msg,
+                })
+                for idx in valid_outputs:
+                    demote_fail.setdefault(idx, []).append(msg)
+            else:
+                checks.append({
+                    "check": "distinct_outputs_across_inputs",
+                    "status": SAMPLE_PASS,
+                    "detail": f"{distinct_out_count} distinct outputs across {len(valid_outputs)} inputs",
+                })
+
+    # 2. Multi-observation re-evaluation of grouped identical semantic oracle specs
+    groups: dict[str, tuple[dict[str, Any], list[int]]] = {}
+    for idx in required_indices:
+        oracle_spec = spec.samples[idx].oracle
+        if not isinstance(oracle_spec, dict) or not oracle_spec:
+            continue
+        kind = str(oracle_spec.get("oracle_type") or oracle_spec.get("kind") or "").strip().lower()
+        if kind == "exit_code":
+            continue
+        key = json.dumps(oracle_spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        groups.setdefault(key, (oracle_spec, []))[1].append(idx)
+
+    for oracle_spec, group_indices in groups.values():
+        if len(group_indices) < 2:
+            continue
+        group_obs = [observations[i] for i in group_indices if i < len(observations)]
+        merged_files: dict[str, str | None] = {}
+        if produced_files_by_index:
+            for i in group_indices:
+                if i < len(produced_files_by_index):
+                    merged_files.update(produced_files_by_index[i])
+        verdict = behavior_oracle.evaluate_oracle_suite(
+            [oracle_spec], observations=group_obs, produced_files=merged_files,
+        )
+        reasons = [r for v in verdict.per_oracle for r in v.reasons]
+        if verdict.status == behavior_oracle.OracleStatus.FAIL:
+            msg = "suite_oracle_failed:" + ("; ".join(reasons) or "failed")
+            violations.append(msg)
+            checks.append({"check": "grouped_suite_oracle", "status": SAMPLE_FAIL, "detail": msg})
+            for idx in group_indices:
+                if updated[idx].status == SAMPLE_PASS:
+                    demote_fail.setdefault(idx, []).append(msg)
+        elif verdict.status == behavior_oracle.OracleStatus.UNKNOWN:
+            msg = "suite_oracle_unknown:" + ("; ".join(reasons) or "unknown")
+            violations.append(msg)
+            checks.append({"check": "grouped_suite_oracle", "status": SAMPLE_UNKNOWN, "detail": msg})
+            for idx in group_indices:
+                if updated[idx].status == SAMPLE_PASS:
+                    demote_unknown.setdefault(idx, []).append(msg)
+        else:
+            checks.append({
+                "check": "grouped_suite_oracle",
+                "status": SAMPLE_PASS,
+                "detail": f"{len(group_indices)} samples verified together",
+            })
+
+    # 3. Optional declared cross-sample suite_relations
+    for rel in spec.suite_relations or ():
+        if not isinstance(rel, dict):
+            continue
+        kind = str(rel.get("relation") or "").strip().lower()
+        raw_indices = rel.get("indices")
+        idxs = (
+            [int(i) for i in raw_indices if isinstance(i, int) and 0 <= i < len(observations)]
+            if isinstance(raw_indices, (list, tuple))
+            else list(required_indices)
+        )
+        if kind == "outputs_distinct" and len(idxs) >= 2:
+            fps = [_output_fingerprint(observations[i]) for i in idxs]
+            if len(set(fps)) < len(idxs):
+                msg = f"suite_relation_failed:outputs_distinct:{idxs}"
+                violations.append(msg)
+                checks.append({"check": "relation:outputs_distinct", "status": SAMPLE_FAIL, "detail": msg})
+                for i in idxs:
+                    demote_fail.setdefault(i, []).append(msg)
+            else:
+                checks.append({"check": "relation:outputs_distinct", "status": SAMPLE_PASS, "detail": str(idxs)})
+        elif kind == "output_size_monotonic" and len(idxs) >= 2:
+            sizes = [
+                len((observations[i].stdout or "").encode("utf-8"))
+                + sum(len(bytes(v)) for v in (getattr(observations[i], "produced_bytes", None) or {}).values())
+                for i in idxs
+            ]
+            if any(sizes[k] > sizes[k + 1] for k in range(len(sizes) - 1)):
+                msg = f"suite_relation_failed:output_size_monotonic:{sizes}"
+                violations.append(msg)
+                checks.append({"check": "relation:output_size_monotonic", "status": SAMPLE_FAIL, "detail": msg})
+                for i in idxs:
+                    demote_fail.setdefault(i, []).append(msg)
+            else:
+                checks.append({"check": "relation:output_size_monotonic", "status": SAMPLE_PASS, "detail": str(sizes)})
+
+    # Apply fail-closed demotions (FAIL takes precedence over UNKNOWN)
+    for idx in range(len(updated)):
+        item = updated[idx]
+        if idx in demote_fail:
+            reason = "suite_level_semantic_violation: " + "; ".join(dict.fromkeys(demote_fail[idx]))
+            updated[idx] = LegalSampleResult(
+                index=item.index,
+                path=item.path,
+                required=item.required,
+                status=SAMPLE_FAIL,
+                reason=reason,
+                executed=item.executed,
+                timed_out=item.timed_out,
+                return_code=item.return_code,
+                sha256_matched=item.sha256_matched,
+                produced_files=dict(item.produced_files),
+            )
+        elif idx in demote_unknown and item.status == SAMPLE_PASS:
+            reason = "suite_level_semantic_unverified: " + "; ".join(dict.fromkeys(demote_unknown[idx]))
+            updated[idx] = LegalSampleResult(
+                index=item.index,
+                path=item.path,
+                required=item.required,
+                status=SAMPLE_UNKNOWN,
+                reason=reason,
+                executed=item.executed,
+                timed_out=item.timed_out,
+                return_code=item.return_code,
+                sha256_matched=item.sha256_matched,
+                produced_files=dict(item.produced_files),
+            )
+
+    if any(c["status"] == SAMPLE_FAIL for c in checks):
+        overall = SAMPLE_FAIL
+    elif any(c["status"] == SAMPLE_UNKNOWN for c in checks):
+        overall = SAMPLE_UNKNOWN
+    elif checks:
+        overall = SAMPLE_PASS
+    else:
+        overall = "not_applicable"
+
+    summary = {
+        "evaluated": bool(checks),
+        "status": overall,
+        "checks": checks,
+        "violations": list(dict.fromkeys(violations)),
+    }
+    return updated, summary
+
+
 @dataclass(frozen=True, slots=True)
 class BehaviorReceipt:
     """Trusted regression observations and the predeclared required sample set.
@@ -325,6 +603,7 @@ class BehaviorReceipt:
     schema: str = BEHAVIOR_RECEIPT_SCHEMA
     driver_mode: str = "libfuzzer"
     validation_tier: str = ""
+    suite_semantic_checks: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         indices = tuple(self.required_indices)
@@ -350,6 +629,8 @@ class BehaviorReceipt:
         }
         if self.validation_tier:
             payload["validation_tier"] = str(self.validation_tier)
+        if self.suite_semantic_checks:
+            payload["suite_semantic_checks"] = dict(self.suite_semantic_checks)
         return payload
 
 

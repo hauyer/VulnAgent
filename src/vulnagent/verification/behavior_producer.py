@@ -37,7 +37,10 @@ from vulnagent.verification.behavior_acceptance import (
     SuiteCommitment,
     strict_suite_commitment,
 )
-from vulnagent.verification.behavior_oracle import classify_oracle_suite_tier
+from vulnagent.verification.behavior_oracle import (
+    RunObservation,
+    classify_oracle_suite_tier,
+)
 from vulnagent.verification.behavior_receipts import publish_acceptance_bundle
 from vulnagent.verification.behavior_regression import (
     BEHAVIOR_RECEIPT_SCHEMA,
@@ -47,6 +50,7 @@ from vulnagent.verification.behavior_regression import (
     BehaviorRegressionSpec,
     LegalSampleResult,
     build_legal_sample_result,
+    evaluate_suite_level_semantics,
 )
 
 __all__ = [
@@ -260,6 +264,9 @@ class BehaviorProducer:
 
         records: list[ObservationRecord] = []
         results: list[LegalSampleResult] = []
+        suite_observations: list[RunObservation] = []
+        input_digests: list[str] = []
+        produced_files_by_index: list[dict[str, str | None]] = []
         for index, sample in enumerate(spec.samples):
             sample_path = Path(sample.path)
             if not sample_path.is_file():
@@ -322,6 +329,9 @@ class BehaviorProducer:
             output_payload = run_result.produced_files.get("stdout.txt", run_result.stdout)
             _atomic_write(Path(root) / "observation_artifacts" / output_ref, output_payload)
 
+            oracle_outcome = _OracleOutcome(run_result)
+            effective_input_id = oracle_outcome.input_id or f"sample_{index}:{actual_sha[:16]}"
+            oracle_outcome.input_id = effective_input_id
             legal = build_legal_sample_result(
                 index=index,
                 recorded={
@@ -329,7 +339,7 @@ class BehaviorProducer:
                     "required": bool(sample.required),
                     "oracle": dict(sample.oracle) if isinstance(sample.oracle, dict) else {},
                 },
-                outcome=_OracleOutcome(run_result),
+                outcome=oracle_outcome,
                 produced_files=sealed_files,
                 sha256_matched=sha_matched,
                 run_error=runner_error,
@@ -350,6 +360,20 @@ class BehaviorProducer:
             elif runner_error:
                 legal = replace(legal, reason=runner_error)
             results.append(legal)
+            input_digests.append(actual_sha)
+            produced_files_by_index.append(dict(sealed_files))
+            suite_observations.append(RunObservation(
+                label=f"fixed-legal[{index}]",
+                executed=bool(legal.executed),
+                timed_out=bool(legal.timed_out),
+                return_code=legal.return_code,
+                stdout=oracle_outcome.stdout,
+                stderr=oracle_outcome.stderr,
+                input_id=effective_input_id,
+                produced_bytes=dict(oracle_outcome.produced_bytes),
+                workspace_before=dict(oracle_outcome.workspace_before),
+                workspace_after=dict(oracle_outcome.workspace_after),
+            ))
             records.append(ObservationRecord(
                 index=index,
                 input_sha256=actual_sha,
@@ -363,6 +387,21 @@ class BehaviorProducer:
                 output_ref=output_ref,
                 log_ref=log_ref,
             ))
+
+        # Suite-level cross-sample semantic validation stage: re-evaluates
+        # distinct-output, sample-identity, and multi-sample invariants across
+        # all collected observations BEFORE sealing manifest and receipt.
+        results, suite_semantic_checks = evaluate_suite_level_semantics(
+            spec=spec,
+            observations=suite_observations,
+            results=results,
+            input_digests=input_digests,
+            produced_files_by_index=produced_files_by_index,
+        )
+        records = [
+            replace(rec, result=res.status) if rec.result != res.status else rec
+            for rec, res in zip(records, results)
+        ]
 
         manifest = ObservationManifest(
             task_id=commitment.task_id,
@@ -390,6 +429,7 @@ class BehaviorProducer:
             schema=BEHAVIOR_RECEIPT_SCHEMA,
             driver_mode=self.driver_mode,
             validation_tier=validation_tier,
+            suite_semantic_checks=suite_semantic_checks if suite_semantic_checks.get("evaluated") else {},
         )
         expected = BehaviorExpectation(
             task_id=commitment.task_id,

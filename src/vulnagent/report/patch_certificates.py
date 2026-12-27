@@ -65,6 +65,7 @@ def _acceptance_projection(row: dict[str, Any]) -> dict[str, Any]:
             # visible in ``missing_originals`` and never promotes to strict.
             "strict_verified": strict_ok,
             "stress_status": stress_ev.status,
+            "stress_binding_strength": stress_ev.binding_strength,
             "behavior_validation_tier": acceptance.behavior_validation_tier,
             "reasons": list(row.get("review_reasons") or []),
         },

@@ -14,12 +14,14 @@ client and never invents a model trace when none was executed.
 from __future__ import annotations
 
 import hashlib
+import json
 import posixpath
 import re
 import struct
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 __all__ = [
     "CLEAN_STRESS_STATUSES",
@@ -423,6 +425,7 @@ class StressResult:
     crash_kind: str = ""
     semantic_variants_total: int = 0
     differential: dict[str, Any] = field(default_factory=dict)
+    identity_binding: dict[str, Any] = field(default_factory=dict)
 
     @property
     def bypassed(self) -> bool:
@@ -434,7 +437,7 @@ class StressResult:
         return self.status in CLEAN_STRESS_STATUSES
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema": "patch-stress/3",
             "status": self.status,
             "variants_total": self.variants_total,
@@ -450,6 +453,9 @@ class StressResult:
             "differential": dict(self.differential),
             "error": self.error,
         }
+        if self.identity_binding:
+            payload["identity_binding"] = dict(self.identity_binding)
+        return payload
 
 
 def _extract_crash_log_excerpt(output: str, *, max_chars: int = 2800) -> str:
@@ -506,6 +512,7 @@ class PatchStressTester:
         crash_kind: str = "",
         crash_log: str = "",
         baseline_replayer: Callable[[bytes, str], tuple[int | None, str, bool] | None] | None = None,
+        identity_context: Mapping[str, Any] | None = None,
     ) -> None:
         self.runtime = runtime
         self.poc_path = Path(poc_path).resolve()
@@ -521,6 +528,7 @@ class PatchStressTester:
         self.already_compiled = bool(already_compiled)
         self.llm_variant_generator = llm_variant_generator
         self.baseline_replayer = baseline_replayer
+        self.identity_context = dict(identity_context or {})
         self.original_signature = extract_crash_signature(crash_log)
         self._crash_unit: bytes = b""
         detected = classify_crash_kind(crash_log)
@@ -1227,8 +1235,16 @@ class PatchStressTester:
                 result.llm_variants = getattr(self, "_llm_status", "unknown")
             variants.extend(llm_variants)
             result.variants_total = len(variants)
+            variant_outcomes: list[dict[str, Any]] = []
             for variant in variants:
                 outcome = self._run_variant(variant, prefix="stress")
+                variant_outcomes.append({
+                    "name": outcome["name"],
+                    "sha256": outcome["sha256"],
+                    "rc": outcome["rc"],
+                    "crashed": bool(outcome["crashed"]),
+                    "timed_out": bool(outcome["timed_out"]),
+                })
                 if outcome["crashed"]:
                     result.variants_crashed += 1
                     result.bypassed_variants.append(outcome)
@@ -1277,6 +1293,61 @@ class PatchStressTester:
                     result.status = "bandaid_patch_bypassed"
             else:
                 result.status = "clean"
+            if self.identity_context:
+                poc_sha = hashlib.sha256(poc).hexdigest()
+                suite_payload = json.dumps(
+                    {
+                        "poc_sha256": poc_sha,
+                        "crash_kind": self.crash_kind,
+                        "variants": [
+                            {"name": v.name, "source": v.source, "sha256": v.sha256}
+                            for v in variants
+                        ],
+                    },
+                    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                ).encode("utf-8")
+                obs_payload = json.dumps(
+                    {
+                        "original_poc_rc": result.original_poc_rc,
+                        "variant_outcomes": variant_outcomes,
+                        "layer_b": {
+                            "status": layer_b.get("status"),
+                            "rc": layer_b.get("rc"),
+                            "crashed": bool(layer_b.get("crashed")),
+                        },
+                        "status": result.status,
+                    },
+                    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                ).encode("utf-8")
+                patch_sha = str(
+                    self.identity_context.get("patch_sha256")
+                    or hashlib.sha256((patch_text.rstrip("\n") + "\n").encode("utf-8")).hexdigest()
+                ).strip().lower()
+                patched_build_sha = str(
+                    self.identity_context.get("patched_build_sha256") or ""
+                ).strip().lower()
+                if not patched_build_sha and callable(getattr(self.runtime, "binary_sha256", None)):
+                    try:
+                        patched_build_sha = str(self.runtime.binary_sha256() or "").strip().lower()
+                    except Exception:
+                        patched_build_sha = ""
+                result.identity_binding = {
+                    "schema": "stress-identity-binding/1",
+                    "task_id": str(self.identity_context.get("task_id") or ""),
+                    "candidate_id": str(self.identity_context.get("candidate_id") or ""),
+                    "verification_run_id": str(
+                        self.identity_context.get("verification_run_id")
+                        or f"stress-{uuid.uuid4().hex[:12]}"
+                    ),
+                    "patch_sha256": patch_sha,
+                    "patched_build_sha256": patched_build_sha,
+                    "poc_sha256": poc_sha,
+                    "suite_identity_sha256": hashlib.sha256(suite_payload).hexdigest(),
+                    "observation_manifest_sha256": hashlib.sha256(obs_payload).hexdigest(),
+                    "producer_id": str(
+                        self.identity_context.get("producer_id") or "patch-stress-tester/3"
+                    ),
+                }
             return result
         except Exception as exc:  # noqa: BLE001 - container plumbing failure
             result.status = "error"

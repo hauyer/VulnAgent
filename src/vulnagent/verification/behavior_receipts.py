@@ -188,6 +188,12 @@ def _parse_receipt(value: dict[str, Any]) -> BehaviorReceipt:
                 value.get("observation_manifest_sha256") or ""),
             schema=schema,
             driver_mode=str(value.get("driver_mode") or "libfuzzer"),
+            validation_tier=str(value.get("validation_tier") or ""),
+            suite_semantic_checks=(
+                dict(value["suite_semantic_checks"])
+                if isinstance(value.get("suite_semantic_checks"), dict)
+                else {}
+            ),
         )
     except ValueError as exc:
         raise BehaviorReceiptUnavailable("malformed_receipt", detail=str(exc)) from exc
@@ -566,6 +572,10 @@ class ReadOnlyBehaviorReceipts:
         )
         artifact_errors = self._observation_artifact_errors(bundle)
         summary = acceptance_summary(bundle)
+        if bundle.receipt.validation_tier:
+            summary["validation_tier"] = bundle.receipt.validation_tier
+        if bundle.receipt.suite_semantic_checks:
+            summary["suite_semantic_checks"] = dict(bundle.receipt.suite_semantic_checks)
         summary["errors"] = list(dict.fromkeys((*errors, *artifact_errors)))
         summary["accepted"] = not summary["errors"]
         summary["status"] = "verified" if summary["accepted"] else "unverified"

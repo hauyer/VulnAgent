@@ -37,6 +37,7 @@ __all__ = [
     "UnifiedPatchAcceptance",
     "evaluate_unified_patch_acceptance",
     "load_patch_certificate",
+    "make_default_stress_evaluator",
 ]
 
 _DIFF_PREVIEW_CHARS = 4000
@@ -96,6 +97,85 @@ def load_patch_certificate(path: str | Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def make_default_stress_evaluator(
+    *,
+    docker: str = "docker",
+    fuzz_seconds: float = 30.0,
+    max_variants: int = 32,
+    run_timeout: float = 120.0,
+    compile_timeout: float = 600.0,
+) -> Callable[..., dict[str, Any]]:
+    """Production-ready ``stress_evaluator`` factory emitting identity-bound receipts.
+
+    Spins up an isolated ``WarmArvoContainer(overlay_build=True)`` for the
+    validated round, runs ``PatchStressTester`` v3 with cryptographic
+    ``identity_binding`` (task, candidate, patch_sha256, patched_build_sha256,
+    suite_identity_sha256, observation_manifest_sha256), and fails closed to
+    ``unavailable`` when container prerequisites are absent.
+    """
+    import uuid
+    from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
+    from vulnagent.verification.patch_stress_tester import (
+        PatchStressTester,
+        make_overlay_baseline_replayer,
+    )
+
+    def _evaluate(
+        *,
+        request: PatchVerificationRequest,
+        outcome: PatchVerificationOutcome,
+        patch_text: str,
+        round_dir: Path,
+        task_id: str = "",
+    ) -> dict[str, Any]:
+        poc = Path(request.poc_path)
+        corpus = Path(request.corpus_dir)
+        if not poc.is_file():
+            return {"schema": "patch-stress/3", "status": "unavailable", "reason": "poc_missing"}
+        work_dir = Path(round_dir) / "stress-work"
+        source_root = Path(round_dir) / "stress-src"
+        source_root.mkdir(parents=True, exist_ok=True)
+        with WarmArvoContainer(
+            image=request.image,
+            project=request.project,
+            fuzzer=request.fuzzer,
+            source_root=source_root,
+            work_dir=work_dir,
+            corpus_dir=corpus if corpus.is_dir() else None,
+            docker=docker,
+            overlay_build=True,
+            sync_on_start=False,
+        ) as warm:
+            warm.snapshot_src()
+            replayer = make_overlay_baseline_replayer(
+                warm, request.project,
+                compile_timeout=compile_timeout, run_timeout=run_timeout,
+            )
+            tester = PatchStressTester(
+                warm,
+                poc_path=poc,
+                work_dir=work_dir,
+                fuzz_seconds=fuzz_seconds,
+                max_variants=max_variants,
+                run_timeout=run_timeout,
+                compile_timeout=compile_timeout,
+                already_compiled=False,
+                crash_log=request.crash_log,
+                baseline_replayer=replayer,
+                identity_context={
+                    "task_id": task_id or request.candidate_id,
+                    "candidate_id": request.candidate_id,
+                    "verification_run_id": f"port-stress-{uuid.uuid4().hex[:10]}",
+                    "patch_sha256": outcome.patch_sha256,
+                    "patched_build_sha256": outcome.patched_build_sha256,
+                    "producer_id": "patch-stress-tester/3",
+                },
+            )
+            return tester.run(patch_text, patch_name="stress.patch", apply_patch=True).as_dict()
+
+    return _evaluate
 
 
 class SimulatedPatchVerification:

@@ -1276,6 +1276,16 @@ def evaluate_patch(
                     crash_kind=spec.crash_kind,
                     crash_log=crash_text,
                     baseline_replayer=baseline_replayer,
+                    identity_context={
+                        "task_id": spec.effective_task_id,
+                        "candidate_id": spec.effective_candidate_id,
+                        "verification_run_id": f"proto-stress-{uuid.uuid4().hex[:10]}",
+                        "patch_sha256": patch_sha256,
+                        "patched_build_sha256": str(
+                            cert.get("patched_build_sha256") or warm_build_sha
+                        ),
+                        "producer_id": "patch-stress-tester/3",
+                    },
                 )
                 try:
                     stress_result = stress_tester.run(

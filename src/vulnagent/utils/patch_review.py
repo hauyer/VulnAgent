@@ -175,7 +175,7 @@ def patch_review(payload: dict[str, Any]) -> tuple[str, list[str]]:
         rejected.append("regression_gate_failed")
     stress_ev = classify_stress_evidence(payload)
     if stress_ev.rejected:
-        rejected.append(f"stress_failed:{stress_ev.status or stress_ev.reason}")
+        rejected.append(f"stress_failed:{stress_ev.reason or stress_ev.status}")
     if rejected:
         return "rejected", rejected
     missing = []
