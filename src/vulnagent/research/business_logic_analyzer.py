@@ -492,6 +492,7 @@ class BusinessLogicSliceAnalyzer:
             if not raw_line.strip() or _NOISE_LINE_RE.match(raw_line):
                 continue
             low = body_low[offset]
+            unquoted_low = re.sub(r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|`[^`\\]*(?:\\.[^`\\]*)*`)""", " ", low)
             # Propagate intra-procedural taint through local assignments & destructuring.
             line_uses_taint = False
             if tainted_vars:
@@ -533,7 +534,7 @@ class BusinessLogicSliceAnalyzer:
                             else (2.4 if kind in {"member", "variant"} else 1.4)
                         )
                     )
-                    stem_scale = 0.15 if lit_low in self_file_stems else 1.0
+                    stem_scale = 0.15 if (lit_low in self_file_stems and lit_low not in unquoted_low) else 1.0
                     exact_lit_score += weight * mult * stem_scale
                     hits.append(lit_low)
             score += exact_lit_score
@@ -541,11 +542,12 @@ class BusinessLogicSliceAnalyzer:
             ctx_lo = max(0, offset - 1)
             ctx_hi = min(n, offset + 2)
             ctx_blob = " ".join(body_low[ctx_lo:ctx_hi])
+            unquoted_ctx = re.sub(r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|`[^`\\]*(?:\\.[^`\\]*)*`)""", " ", ctx_blob)
             for lit_low, weight, kind in lit_weights:
                 if kind == "filename":
                     continue
                 if lit_low not in hits and lit_low in ctx_blob:
-                    stem_scale = 0.15 if lit_low in self_file_stems else 1.0
+                    stem_scale = 0.15 if (lit_low in self_file_stems and lit_low not in unquoted_ctx) else 1.0
                     score += weight * 0.55 * stem_scale
             dec_hits = len(_STRICT_SECURITY_OP_RE.findall(raw_line))
             if dec_hits:
@@ -1564,10 +1566,10 @@ class BusinessLogicSliceAnalyzer:
         for pkt in packets:
             if _HANDLER_FILE_RE.search(pkt.entry_file) and pkt.score > stage3_handler_scores.get(pkt.entry_file, 0.0):
                 stage3_handler_scores[pkt.entry_file] = pkt.score
-        for hf, hsc in sorted(stage3_handler_scores.items(), key=lambda it: (-it[1], it[0]))[:10]:
+        for hf, hsc in sorted(stage3_handler_scores.items(), key=lambda it: (-it[1], it[0]))[:8]:
             mono_cands = [
                 s for s in callables_by_file.get(hf, ())
-                if max(0, int(s.end_line or s.start_line or 1) - int(s.start_line or 1)) >= 200
+                if max(0, int(s.end_line or s.start_line or 1) - int(s.start_line or 1)) >= 400
                 and s.id not in existing_ep_ids
                 and (s.exported or s.kind == "route" or s.id in route_handler_ids)
             ]
@@ -1662,7 +1664,7 @@ class BusinessLogicSliceAnalyzer:
             fwd_cands.sort(key=lambda item: (-item[0], len(item[3]), item[1].file, item[2]))
             emitted_fwd = 0
             ep_span_cap = max(0, int(ep_sym.end_line or ep_sym.start_line or 1) - int(ep_sym.start_line or 1))
-            fwd_emit_cap = 5 if ep_span_cap >= 200 else 2
+            fwd_emit_cap = 4 if ep_span_cap >= 400 else 2
             seen_fwd_files: set[str] = set()
             for sc_fwd, callee_sym, cln_pt, next_path, m_lits in fwd_cands:
                 if callee_sym.file in seen_fwd_files:
@@ -2133,10 +2135,10 @@ class BusinessLogicSliceAnalyzer:
         # PDG Data-Producer Reverse Call-Dependence Bridge: for the top-ranked
         # handler/gateway files `dst_f`, walk up to 3 forward call hops to find
         # query-relevant data-store/config-loader files `src_f` (`dst -> ... -> src`)
-        # whose persistent/config state flows into `dst_f`; emit `(src_f -> dst_f)`.
+        # whose persistent/config state flows into `dst_f`; emit at most 1 `(src_f -> dst_f)`.
         data_prod_emitted = 0
-        for dst_f in top_bridge_files[:5]:
-            if data_prod_emitted >= 2:
+        for dst_f in top_bridge_files[:3]:
+            if data_prod_emitted >= 1:
                 break
             if (
                 dst_f not in file_best_pkt_score
@@ -2180,13 +2182,13 @@ class BusinessLogicSliceAnalyzer:
                         and (nf, dst_f) not in existing_file_pairs
                         and _DATA_PRODUCER_FILE_RE.search(nf)
                         and not _UTIL_WRAPPER_FILE_RE.search(nf)
+                        and file_query_score.get(nf, 0.0) > 0
                     ):
                         fq_sc = max(file_best_pkt_score.get(nf, 0.0), file_query_score.get(nf, 0.0) * 1.5)
-                        if fq_sc > 0:
-                            cand_rank = fq_sc + sym_base_scores.get(nid, 0.0) - 2.0 * (len(npath) - 1)
-                            prev = best_dp_by_file.get(nf)
-                            if prev is None or cand_rank > prev[0]:
-                                best_dp_by_file[nf] = (cand_rank, nsym, npath)
+                        cand_rank = fq_sc + sym_base_scores.get(nid, 0.0) - 2.0 * (len(npath) - 1)
+                        prev = best_dp_by_file.get(nf)
+                        if prev is None or cand_rank > prev[0]:
+                            best_dp_by_file[nf] = (cand_rank, nsym, npath)
                     if len(npath) - 1 < 3:
                         q_dp.append((nid, npath))
             if not best_dp_by_file:
@@ -2231,23 +2233,6 @@ class BusinessLogicSliceAnalyzer:
         # monolithic handlers keep sibling functions intact, <=3 per cross-file pair,
         # and <=7 per sink_file with at most 4 self-loops so cross-file pairs always
         # retain dedicated slots).
-        # When a file contains 2+ co-equal same-file handlers (second distinct
-        # symbol scores >=75% of the top symbol), cap each symbol at 2 same-file
-        # slots so one handler cannot monopolize 3 of 4 file slots and starve its sibling.
-        same_file_sym_best: dict[str, dict[tuple[str, str], float]] = {}
-        for pkt in packets:
-            if pkt.entry_file == pkt.sink_file and pkt.hop_count == 0:
-                spk_i = (pkt.entry_node, pkt.sink_symbol)
-                fmap = same_file_sym_best.setdefault(pkt.sink_file, {})
-                if pkt.score > fmap.get(spk_i, -1.0):
-                    fmap[spk_i] = pkt.score
-        multi_handler_files: set[str] = set()
-        for sf_k, fmap in same_file_sym_best.items():
-            if len(fmap) >= 2:
-                top_two = sorted(fmap.values(), reverse=True)[:2]
-                if top_two[0] > 0 and top_two[1] >= top_two[0] * 0.75:
-                    multi_handler_files.add(sf_k)
-
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         same_file_sink_counts: dict[str, int] = {}
@@ -2259,11 +2244,7 @@ class BusinessLogicSliceAnalyzer:
             pk = (pkt.entry_file, pkt.sink_file)
             is_same_file = pkt.entry_file == pkt.sink_file
             spk = (pkt.entry_node, pkt.sink_symbol)
-            spk_cap = (
-                2
-                if (pkt.hop_count == 0 and is_same_file and pkt.sink_file in multi_handler_files)
-                else (3 if (pkt.hop_count == 0 and is_same_file) else 2)
-            )
+            spk_cap = 3 if (pkt.hop_count == 0 and is_same_file) else 2
             pair_cap = 4 if is_same_file else 3
             sf_loc = (pkt.sink_file, pkt.sink_line)
             if (

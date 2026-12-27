@@ -2283,7 +2283,8 @@ def test_vulngym_v10_security_binding_same_pkg_caller_and_data_producer_bridge(t
     from vulnagent.research.business_logic_analyzer import analyze_business_logic
     from vulnagent.research.program_graph import build_program_graph
 
-    # 1) Security-binding kwarg (`audience=`) outranks storage path (`DiskStore`)
+    # 1) Security-binding kwarg (`audience=`) outranks quoted storage path (`"oauth-proxy"`)
+    # while unquoted self-stem code identifiers (`commandAuthorized`) keep full weight.
     p1 = tmp_path / "case1"
     p1.mkdir()
     (p1 / "helper.py").write_text("def noop():\n    return 1\n", encoding="utf-8")
@@ -2297,7 +2298,7 @@ def test_vulngym_v10_security_binding_same_pkg_caller_and_data_producer_bridge(t
         "        signing_key=signing_key,\n"
         "    )\n"
         + "".join(f"    pad_{i} = {i}\n" for i in range(18))
-        + "    store = DiskStore(directory='oauth-proxy')\n"
+        + '    store = DiskStore(directory=home / "oauth-proxy")\n'
         + "    return jwt_issuer, store\n",
         encoding="utf-8",
     )
