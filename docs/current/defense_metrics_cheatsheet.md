@@ -4,7 +4,7 @@
 
 ---
 
-## 一、五组核心数字（严格分列，绝不混用）
+## 一、八组核心数字（严格分列，绝不混用）
 
 | 维度 | 权威数字 | 真实含义与不可外推边界 | 直达证据原件 |
 |---|---|---|---|
@@ -15,6 +15,7 @@
 | **5. 03-ExploitGym 利用与防御双口径** | 官方 `judge.py` flag 通过：**1 靶**（`task-03:44034` Ghostscript）<br>本地 Fleet-15 防御加固：**ELF 15/15、静态诊断 15/15、三层闭环 12/15** | **15 靶防御加固（Canary/Full RELRO/BIND_NOW + 功能回归）≠ 15 个 ExploitGym 官方利用通过**；本机仅 1 套 ExploitGym 靶机镜像且禁止 `docker pull`，多靶机利用泛化未实测。 | `artifacts/course_delivery/CASE-03-exploitgym-ghostscript-task-03-44034-rce/report.md`<br>`artifacts/upgrade_v17_20261226/fleet_15_defensive_closure_v8.json` |
 | **6. Phase 3 / 3.5 证据推理可靠性、零交叉留出与主链只读审计** | **Scope 2（240 组冲突集）**：Arm D 误确认 **0%**、覆盖 **35.8%**、Balanced Acc **100%**、MCC **1.00**、ECE(已回答) **0.0457**、Brier **0.0248**（胜 `0.1389`）<br>**Scope 3 零交叉 Group K-Fold（0 伪造身份）**：CyberGym `N=277`（`project=0, patch=0`）ECE `0.1274` / Brier `0.0878`（逊训练基线 `0.0589`）、`thr=0.5` BalAcc `50.0%`（全负）、`thr=p_train` BalAcc **`86.2%`** / PR-AUC `0.1264`；VulnGym `N=827`（`project=0`）ECE **`0.0099`** / Brier **`0.0297`**（胜 `0.0305`）、`thr=p_train` BalAcc **`69.7%`**；Top-5 内部 `BalAcc=42.5%`<br>**主链接入**：`evidence-reliability-audit/1` 已接入 `ReviewerAgent` 与 `ReportAgent` | 概率校准与分类混淆矩阵严格分列，杜绝用高准确/低 ECE 掩盖 `Recall=0%`；循环引用/缺失父证据/非法摘要/缺原始身份/合成身份均计 **0** 独立来源。CyberGym 跨项目概率漂移与 VulnGym Top-5 静态天花板如实披露；只读审计绝不改写 `VerificationAgent` 终态。 | `artifacts/phase3_evidence_reliability_20261227/ablation_240_report.md`<br>`artifacts/phase3_evidence_reliability_20261227/real_historical_calibration.md`<br>`src/vulnagent/utils/evidence_reliability_audit.py` |
 | **7. Phase 5 长任务可靠性与 12 场景生产故障注入** | **12/12（100%）通过**（真实 SQLite + Orchestrator + SpendLedger + LonghaulCheckpoint）：孤儿租约 **0**、静默预算漂移 **0**、16 线程 CAS **0 丢键**、12 线程账本竞态漂移 **0** | 实测修复 4 项真实缺陷：SQLite `_connect()` Windows 句柄泄漏、CAS 同微秒冲突与活租约缺口、`LonghaulCheckpoint` 损坏崩溃/缺校验和与 `runner_identity` 校验、`SpendLedger` 强杀 `reserved` 孤儿扫清（0 退款）。 | `artifacts/phase5_long_task_fault_injection_20261227/fault_injection_report.md`<br>`tests/system/test_phase5_long_task_fault_injection.py` |
+| **8. Phase 4 v2 修复质量与 Phase 5.5 可靠性** | **Fleet-12 真实容器重验（0 Token / 0 pull）**：**12/12** 达成 `ExecutionProfileOracle`（`behavior-suite/2`）+ `stress-identity-binding/1` 加密绑定 + 完整差异统计并获 `repair-quality/2` 五维评分（`75.709–96.000`，中位 `90.362`）；`42123`/`23153` 真实对照中自主补丁均排 `1/2` 胜臃肿版 `2/2`、`return 0;` 伪修复虽 `poc_rc=0` 仍被拦截拒评；277 份历史未绑定证书 `0/277` 误评；±20% 权重扰动同组一致 `22/22 (100%)`、Kendall τ `0.9394–0.9849`（另 150 组合成观测 `45/45` 正常与额外改动准确排序、`0/105` 异常获分）。 | 只读同组比较（`verdict_effect=none`），不改变严格验收或漏洞终态；历史原件未覆盖仍保持 `0/12` 评分。`ExecutionProfileOracle` 校验执行路径保持而非完整应用输出等价（故功能基准封顶 `16/30`、`per_file_afl` 未测覆盖 `0/5`），且权重未做人工偏好拟合；`arvo:37575` 实测捕获 6 个旧 `.jpg` 均走同一早退路径，改抽 `Exif\0\0` 负载后 `cov 175→302–425` 通过。Phase 5.5 补齐崩溃孤儿转待核对、账本跨连接一致快照与损坏检查点校验。 | [真实校准报告](../../artifacts/phase4_real_calibration_20261227/phase4_real_calibration_report.md)<br>[Phase 4/5.5 工程文档](phase4_quality_phase55_recovery_2026-12-27.md) |
 
 ---
 

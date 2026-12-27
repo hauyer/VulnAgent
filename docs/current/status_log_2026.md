@@ -4,6 +4,25 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Phase 5.5 可靠性整改 + Phase 4 v2 修复质量评分、Fleet-12 真实容器重验与实证校准（0 LLM Token / 0 pull）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**、**0 `docker pull`**（全部使用本机已有 `n132/arvo:*-vul` 镜像，未触碰既有未提交的用户利用相关文件），合入 Phase 5.5 三项可靠性加固、Phase 4 v1/v2 五维修复质量体系（`repair-quality/2`）及 Fleet-12 全量 12/12 真实容器密码学+语义重验与实证校准：
+
+- **Phase 5.5 可靠性加固**：
+  - `src/vulnagent/utils/process_liveness.py` + `src/vulnagent/llm/spend_ledger.py`：崩溃进程孤儿预留自动转入 `pending_reconciliation`（零退款，存活或未知进程保守不清理）；一致性读事务同时校验请求数、字节数与 Token（并发漂移=0）。
+  - `src/vulnagent/fuzz/longhaul_checkpoint.py` + `src/vulnagent/automation/episode_runner.py`：增强检查点版本、完整性哈希、字段类型及数值合法性校验，损坏检查点失败闭环拒绝恢复。
+- **Phase 4 v1/v2 五维只读修复质量体系（`repair-quality/2`，`verdict_effect="none"`）**：
+  - `src/vulnagent/utils/repair_quality.py`：由 v1 75 分二元饱和升级为五维分层实证打分（`correctness` 30、`behavior` 30、`scope` 15、`stability` 15、`maintainability` 10，合计 100）；扩展完整 diff 结构指标（`functions_touched`/`function_context_available`、`defensive_guards`、`suspicious_deletions`、`magic_literal_guards`、`debug_artifacts`、`nesting_delta`）；支持同组比较排名、缺失任一准入门禁 fail-closed 拒评（`score=null`），并已接入 `report/patch_certificates.py`、`report/html.py`、`report/pdf.py`、`verification/container_patch_validator.py`、`verification/patch_port.py` 与前端 `ReportView.tsx` / `EvidenceCertificates.tsx`。
+  - 诚实区分证据强度：`execution_profile` 功能基准封顶 `16/30`（完整应用输出等价 `sample_oracle` 为 `20/30`），未测 `ft_retention_ratio`（`per_file_afl`）记 `0/5` 覆盖保真度而非免费满分。
+- **`ExecutionProfileOracle` 与 `behavior-suite/2` 语义收据链路**：
+  - `src/vulnagent/verification/semantic_behavior_oracles.py`、`behavior_oracle.py`、`behavior_regression.py`、`behavior_producer.py`、`arvo_behavior_baseline.py`、`utils/patch_acceptance.py`：新增 `oracle_type="execution_profile"`（libFuzzer `-runs=0 -print_coverage=1` 与 AFL `afl-showmap -m none` 边位图），严格按 `profile_sha256` 校验跨输入路径差异并将 `suite_relations` 写入 `behavior-suite/2` 承诺与 `evidence_kind="execution_profile"`。
+- **Fleet-12 全量 12/12 真实容器重验与实证校准（`artifacts/phase4_real_calibration_20261227/phase4_real_calibration_report.md`）**：
+  - **Cohort A（Fleet-12 真实容器重验）**：全部 **12/12** 达成 `WarmArvoContainer`/`ContainerPatchValidator` 逐比特 `patched_build_sha256` 一致、`behavior-suite/2` + `ExecutionProfileOracle` 语义收据、`stress-identity-binding/1` 加密绑定（`strict_verified_cryptographically_bound=True`）及完整 diff 结构统计，全部获评 `repair-quality/2`：**75.709–96.000**（中位 `90.362`，标准差 `5.821`；核心 75 分由 v1 恒定 `75.0` 变为实测 `64.5–71.0`，标准差 `2.467`）。
+  - **真实语料缺陷捕获（`arvo:37575` `libexif`）**：旧 `exit_code_only` 下 6 个 `.jpg` 样本均退出 0，但 `ExecutionProfileOracle` 揭露全部 6 个样本走同一早退路径（`cov=175, ft=176, 63 funcs`，相同 `profile_sha256`）并拒收；改抽该 6 文件内嵌 `Exif\0\0` APP1 负载后覆盖跃升至 `cov=302–425`（`80–107 funcs`）、6/6 路径互异并实测 `90.842` 分通过。
+  - **Cohort B（同冻结 `SuiteCommitment` 真实容器正反对照，`42123` `libfuzzer` + `23153` `per_file_afl`）**：双靶自主补丁均排同组 **#1/2**（`86.321` / `90.016`）严格胜于真实编译通过的臃肿变体 **#2/2**（`82.565` / `82.643`）；真实编译的 `return 0;` 伪修复虽 `poc_exit_code_after=0`，仍被 `ExecutionProfileOracle` 拦截拒评（`functional_validation=False, strict_verified=False, score=null`）。
+  - **Cohort C（21 轮 277 份历史 CyberGym 证书审计）**：历史未绑定/仅退出码证书误评分 **`0/277`（100.00% fail-closed）**；历史严格补丁改动行中位 `9.0`（IQR `3.0–23.0`）、中位 1 块，显著精简于被压测驳回的创可贴补丁（中位 `16.0` 行、3 块）。
+  - **Cohort D（±20% 权重扰动敏感性，11 组配置）**：真实正反对照同组排序一致性 **`22/22（100.0%）`**，跨 Fleet-12 Kendall's τ **min `0.9394` / mean `0.9849`**；显式披露权重未做人工偏好标注拟合。
+
 ## 2026-12-27 Phase 5 长任务可靠性与 12 场景生产故障注入封板（`3ea77a2c`，0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未触碰既有未提交工作树），针对真实 `SQLiteRepository`、`Orchestrator` + `AgentRuntime`、`SpendLedger`、`LonghaulCheckpoint` 与 `verification_recovery` 落地 12 场景生产故障注入矩阵，并在实测中发现并修复 **4 项真实可靠性缺陷**：
