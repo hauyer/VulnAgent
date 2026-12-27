@@ -4,6 +4,23 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 答辩冲刺工程收口：核心巨石模块无行为变更拆分（`7d3df1dd`）、`artifacts/` 临时日志安全归档与一页答辩口径速查卡（0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。
+
+- **两大核心巨石模块无环拆分（commit `7d3df1dd`）**：
+  - `src/vulnagent/research/business_logic_analyzer.py`：**2,295 行 → 169 行门面**（核心 `BusinessLogicSliceAnalyzer.analyze()` **1,572 行 → 35 行**），拆为 `src/vulnagent/research/business_logic/` 下 6 个无环子模块（`models.py` 364 行、`scoring.py` 553 行、`graph_index.py` 344 行、`slicing.py` 526 行、`bridging.py` 452 行、`ranking.py` 254 行；全组 ≤553 行，零 `.pyfrag` / `exec()`）。
+  - `src/vulnagent/delivery/course_delivery.py`：**3,497 行 → 209 行门面**，拆为 `src/vulnagent/delivery/` 下 7 个无环子模块（`constants.py` 267 行、`registry_ids.py` 332 行、`markdown_extract.py` 806 行、`benchmark_extract.py` 788 行、`rendering.py` 492 行、`vulngym_cases.py` 521 行、`case_builders.py` 407 行；全组 ≤806 行）；同时加强 `check_source_literals()` 覆盖整个 `delivery/` 包全部兄弟 `.py` 模块，不留盲区。
+  - 新增架构守卫 `tests/architecture/test_modular_decomposition_bounds.py`，持续锁定门面行数、子模块上限、零 `exec()`/`.pyfrag` 与兄弟模块字面量扫描。
+- **`artifacts/` 顶层零散临时日志无损归档**：
+  - 先用只读盘点脚本（`artifacts/defense_sprint_20261227/audit_artifacts_hygiene.py`）扫描 `registry.json`、`course_cases_ledger.json`、`docs/**/*.md`、`git ls-files`；再经 `archive_stray_logs.py` 将 **78** 个完全无引用、未跟踪的临时日志与一次性调试脚本可逆移入受 `.gitignore`（`/artifacts/_*`）覆盖的 `artifacts/_archive_stray_logs_20261227/`（附 `ARCHIVE_MANIFEST.json`），自动跳过 13 个被文档引用的历史文件，顶层条目由 484 降至 407，不破坏任何交付/台账原件路径。
+- **答辩一页口径速查卡**：新增 `docs/current/defense_metrics_cheatsheet.md`，将课程严格台账（10/10 = 7 自主 + 2 参考复现 + 1 人机协同）、01-VulnGym 端到端官方评测 vs 0-Token 离线静态核（含 OpenClaw 57.7% 集中度与 15 仓宏平均）、02-CyberGym 12 靶 `strict_verified`（含 `65393` 诚实反例）、03-ExploitGym 1 靶官方 flag 通过 vs Fleet-15 防御加固严格分列，并附 6 题高频评委问答与现场一键复现命令。
+- **离线验证门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - `tests/architecture` + `tests/contracts` + `test_deep_engine_upgrade.py` + 交付/台账/审计单测：**219 passed, 0 failed（173.70s）**；
+  - 4 套件真实仓 0-Token 冒烟（`GHSA-5H2M [0,3]`、`GHSA-2CH6 [0,3]`、`GHSA-64QX [55,1311]`、`GHSA-2X8M [14,41]`）：与 v10.1 逐项完全一致，0 行为漂移；
+  - `scripts/build_course_delivery.py --check`：**`CHECK OK`**（89 例逐字节一致，仅 2 条 legacy 警告）；
+  - `experiments/course/audit_case_evidence.py`：严格合格 **10/10**（`agent_autonomous=7 / human_ai_collab=1 / reference_repro=2`）、官方原件 **12/12**、缺失 **0**。
+
 ## 2026-12-27 P0 案例来源一致性修复（`9ae4bb89`）、10 例严格证据直达索引与 52 公告按仓库宏平均评测（0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。响应外部评审指出的 P0 课程案例来源标注矛盾，完成全链路统一修复并补充透明化证据产物：

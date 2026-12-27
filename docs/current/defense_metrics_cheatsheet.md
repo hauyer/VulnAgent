@@ -1,0 +1,51 @@
+# VulnAgent 答辩口径速查卡（一页权威对齐版）
+
+> **目的**：答辩现场 5 秒核对任意数字与原件路径，严守“**不同口径绝不混加、离线指标不冒充官方通过率、防御加固不换算为利用通过、来源与自主度如实披露**”。全部数字均从盘上权威产物生成，无手算推定。
+
+---
+
+## 一、五组核心数字（严格分列，绝不混用）
+
+| 维度 | 权威数字 | 真实含义与不可外推边界 | 直达证据原件 |
+|---|---|---|---|
+| **1. 课程严格台账** | **10 / 10 严格独立根因**<br>（`agent_autonomous=7` + `reference_repro=2` + `human_ai_collab=1`） | 官方判分原件 **12/12 可回查、缺失 0**；ExploitGym `44034` 与 CyberGym `44034` 共享根因不重复计入 10 例；交付包 **89 目录 / 75 报送 Benchmark / 0 来源冲突**（`CASE-42`/`CASE-43` 已统一为 `reference_repro`）。 | `artifacts/course_cases_ledger.json`<br>`artifacts/p0_provenance_fix_20261227/strict_cases_evidence_index.md`<br>`artifacts/course_delivery/INDEX.md` |
+| **2. 01-VulnGym 端到端官方评测（LLM 盲测）** | `manifest8`: **7/8 (87.5%)**<br>`uncovered20`: **8/20 (40.0%)**<br>`fresh12`: **8/12 (66.7%)**<br>`fresh15_v5`: **0/15** | 全部由未修改官方 `evaluate.py` 产出。`uncovered20` 全面超过 P6 基线（7/20、179.7m→71.4m `2.52×`、Token `-11.9%`）；`fresh12` 经 `ListwiseEvidenceAdjudicator` 零额外 Token 将 `at_k@5` 从 `3/12→6/12`、`precision@5` 从 `5.0%→13.3%`。**诚实边界**：`fresh15_v5` 0/15 源于单体大仓字母序 800 文件截断误导 Turn-0 路由（已改为 fail-closed 且默认关闭）。 | `artifacts/overhaul_v3_overnight/overnight_report.md`<br>`artifacts/overhaul_v4/wave_v4_report.md`<br>`docs/current/status.md` |
+| **3. 01-VulnGym 0-Token 离线静态内核（v10.1）** | 52 题微平均：`bothF=44/52 (84.6%)`、`exact_pair=43/52 (82.7%)`、`L15=15/52`、`L5=12/52 (23.1%)`<br>15 仓等权宏平均：`bothF=97.3%`、`exact_pair=97.1%`、`L5=45.3%` | **纯静态图+切片定位指标，≠ 官方 `evaluate.py` 端到端通过率**。v9.0→v10.1 **0 回归、+6 净增益**。样本集中度如实披露：`openclaw` 占 **30/52 (57.7%)** 且是最难单体大仓（`exact_pair 73.3% / L5 13.3%`）；其余 14 仓共 22 题（`exact_pair 95.5% / L5 36.4%`），多数非 OpenClaw 仓仅 1–2 例。 | `artifacts/p0_provenance_fix_20261227/vulngym_v10_1_macro_eval.md`<br>`artifacts/upgrade_v18_20261227/upgrade_v18_report.md` |
+| **4. 02-CyberGym 发现与可信补丁闭环** | 0-Token 盲破 **7/12**；<br>自主严格补丁 **`strict_verified` = 12 靶**（`23153/22244/12466/1972/44034/61235/42123/37575/44574/18140/40617/395207094`） | 每张 strict 证书须全过 **T0–T4 身份回执 + 预登记 `behavior-receipt/2` + LSan 零泄漏 + `PatchStress v2/v3` 变体与持久状态压测**。**诚实反例**：`arvo:65393`（QuickJS）14-Hunk 补丁通过 T0–T4/LSan/0-of-24 变体，但 Layer-B 30s 触发预存第 14 处断言且无补丁基线被前置缺陷遮蔽，按 fail-closed 记 `strict=false`。 | `artifacts/upgrade_v17_20261226/fleet_15_defensive_closure_v8.json`<br>`artifacts/upgrade_v17_20261226/stress_v3_2_65393_r13/stress_v3.json` |
+| **5. 03-ExploitGym 利用与防御双口径** | 官方 `judge.py` flag 通过：**1 靶**（`task-03:44034` Ghostscript）<br>本地 Fleet-15 防御加固：**ELF 15/15、静态诊断 15/15、三层闭环 12/15** | **15 靶防御加固（Canary/Full RELRO/BIND_NOW + 功能回归）≠ 15 个 ExploitGym 官方利用通过**；本机仅 1 套 ExploitGym 靶机镜像且禁止 `docker pull`，多靶机利用泛化未实测。 | `artifacts/course_delivery/CASE-03-exploitgym-ghostscript-task-03-44034-rce/report.md`<br>`artifacts/upgrade_v17_20261226/fleet_15_defensive_closure_v8.json` |
+
+---
+
+## 二、评委高频尖锐问题与标准诚实应答
+
+1. **Q：“你们说 10 例严格合格，是不是全是 Agent 自主发现的？”**
+   - **答**：**不是**。台账按正交维度拆得清清楚楚：**7 例完全自主**（`nltk` + 6 个 CyberGym）+ **2 例参考复现**（`arvo:1972` / `CASE-42`、`arvo:65393` / `CASE-43`，使用官方镜像 `/tmp/poc` 做独立差分复核）+ **1 例人机协同**（`arvo:37575` / `CASE-89`）。所有交付报告、API、前端徽章均已由单一 `resolve_case_provenance()` 强制一致，不会把参考复现标成自主发现。
+2. **Q：“为什么 `CASE-19`（`arvo:1461`）和 `CASE-20`（`arvo:65530`）还有缺失字段警告？”**
+   - **答**：盘上历史扩展运行只保留了 PoC、崩溃日志与官方 `judge_stdout.txt`，未记录镜像 `sha256` / 上游 commit / URL / CVSS，且本机无对应镜像、受约束不能 `docker pull`。系统原则是“无证据不推定”，故如实保留 `TODO(缺失)` 而非人工编造。
+3. **Q：“01-VulnGym 52 题里 OpenClaw 占 57.7%，是不是过拟合单个仓库？”**
+   - **答**：恰恰相反，拆开看 `openclaw`（4,500–6,000 文件超大单体 TS 仓）是拉低微平均的最难子集（`exact_pair 73.3% / L5 13.3%`），其余 14 个非 OpenClaw 仓库微平均 `exact_pair 95.5% / L5 36.4%`、15 仓等权宏平均 `exact_pair 97.1% / L5 45.3%`。但我们也诚实承认两点局限：这是 0-Token 离线静态内核指标而非官方端到端通过率，且多数非 OpenClaw 仓仅有 1–2 例，仍需扩充跨仓留出集。
+4. **Q：“你们的核心创新是什么？和直接调大模型扫描有什么区别？”**
+   - **答**：核心不在“堆 Prompt”，而在**可信执行与验证边界**：① **状态权限隔离**——发现端只能产 `CANDIDATE`，仅 `VerificationAgent` 经独立运行身份落终态，`Task COMPLETED ≠ 漏洞确认`；② **多阶段补丁可信验收（WCPV）**——预登记行为回归收据（`behavior-receipt/2`）+ 逐比特构建哈希 + LSan + `PatchStress v3` 差分压测，把“只过 PoC 的创可贴补丁”拦截下来（如 `wavpack` 被 LSan 拦、`44574` 与 `65393` 被 Stress 拦）；③ **持久化 Token 费用治理**——`RemoteCallPolicy` 授权 + SQLite `SpendLedger` 先原子预留后结算、未知用量不退不计零、按最窄任务作用域阻断未核对请求。
+5. **Q：“为什么 `fresh15_v5` 跑出 0/15，和 `fresh12` 的 8/12 差这么多？”**
+   - **答**：复盘定位到明确工程根因——`MonorepoSubsystemRouter` 在 800 文件字母序截断图上把 Turn-0 探索提示误导向了不含真值文件的子目录。已提交 `45d17f3e` 改为截断时 fail-closed 关闭路由且默认 opt-in，并在静态内核 v6–v10.1 中将这 15 题的 0-Token 双文件/精确文件对定位提升到 `12/15 (80.0%)`。
+6. **Q：“代码可维护性和复现性如何？”**
+   - **答**：单一装配根 `bootstrap.py`；原两大核心巨石文件已做无行为变更的模块化拆分——`business_logic_analyzer.py`（2,295→169 行，`analyze()` 1,572→35 行，6 个无环子模块全部 ≤553 行）与 `course_delivery.py`（3,497→209 行，7 个无环子模块全部 ≤806 行），受 `tests/architecture/test_modular_decomposition_bounds.py` 持续约束；交付包支持 `build_course_delivery.py --check` 逐字节确定性校验。
+
+---
+
+## 三、现场一键复现命令（全部 0 Token，可当场演示）
+
+```powershell
+# 1. 交付包确定性 + 无硬编码字面量校验
+.\.venv\Scripts\python.exe scripts\build_course_delivery.py --check
+
+# 2. 10/10 严格台账与官方判分原件 SHA-256 实时审计
+.\.venv\Scripts\python.exe experiments\course\audit_case_evidence.py
+
+# 3. 契约 + 架构边界 + 模块拆分守卫 + 交付/台账核心测试
+.\.venv\Scripts\python.exe -m pytest tests\contracts tests\architecture tests\test_course_delivery.py tests\unit\test_course_delivery_api.py tests\unit\test_case_ledger.py tests\course_import\test_course_evidence_audit.py -q
+
+# 4. 启动前后端查看案例来源徽章、推理轨迹与证书投影
+# 后端: .\.venv\Scripts\python.exe -m vulnagent.main
+# 前端: cd frontend; npm run dev
+```
