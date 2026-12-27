@@ -4,6 +4,22 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Phase 2.5 正式路径收口加固（`ae2f18ad`）：套件级跨样本语义校验、75 组对抗统一验收矩阵与 Stress 加密身份绑定（0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未触碰既有未提交工作树）。逐一闭合外部复核指出的 P0-1 / P0-2 / P0-3 全部缺口，完成 A1–A8 全部交付：
+
+- **P0-1（A1 / A6）修复正式收据路径跨样本语义判定失效**：
+  - 在 `src/vulnagent/verification/behavior_regression.py` 新增 `evaluate_suite_level_semantics()` 并在 `behavior_producer.py::run_and_publish_observations()` 封签 `ObservationManifest` / `BehaviorReceipt` 前接入套件级跨样本验收阶段（同步修复 `behavior_receipts.py::_parse_receipt()` 完整往返保留 `validation_tier` 与 `suite_semantic_checks`）。
+  - 实测覆盖全部 6 项跨样本场景（不同输入返回相同 XML、部分通过、重复样本字节身份、必需观测数量不足、跨样本关系 `output_size_monotonic` 违背、以及 `require_distinct_outputs=False` 的合法常量输出 0 误拒）。
+  - 36 变异体完整正式路径基准（`semantic-behavior-mutant-benchmark/2`，经 `BehaviorProducer` T0→T1→T2/T3→`ReadOnlyBehaviorReceipts` T4 磁盘重哈希→三入口统一门禁）：正常参考补丁 **6/6 (0% 误拒)**；全部 36 故障变异体 **36/36 (100.0%)** 拦截；30 个零退出伪修复变异体 **30/30 (100.0%)** 拦截（含 6/6 `hardcoded_constant_rc0`），与单元直接 Oracle 分列汇报。
+- **P0-2（A2 / A3 / A4 / A7）补全统一验收内核全部必要条件并扩充至 75 组对抗矩阵**：
+  - 在 `src/vulnagent/utils/patch_acceptance.py` 强制要求：`clean_with_preexisting_note` 必须携带合法 `differential.attribution`（缺失归因一律 fail-closed 拒绝）；显式 `receipt_build_match=True` 不得绕过缺失或短构建 SHA-256；强制检查 `baseline_confirmed=True`、`poc_exit_code_before` 崩溃码、`regression_exit_code=0`、`regression_gates`、`behavior_regression.candidate_id` 一致性、`results` 非空与逐样本执行/返回码/哈希一致、以及 `acceptance` 计数与错误列表一致。
+  - `tests/verification/test_unified_patch_acceptance.py` 扩充至 **75 组对抗矩阵**（5 正例 + 70 缺失/冲突/伪造/跨候选/无归因反例）：`evaluate_unified_patch_acceptance` / `evaluate_protocols` / `project_certificates` / `read_patch_block` 一致率 **75/75 (100.0%)**，缺失与冲突证据误判 `strict_verified` 次数 **0/70 (0.0%)**。
+- **P0-3（A5 / A8）Stress 收据加密身份绑定与历史绑定强度透明分类**：
+  - `PatchStressTester` / `StressResult` 新增 `stress-identity-binding/1`（自动绑定 `task_id`/`candidate_id`/`verification_run_id`/`patch_sha256`/`patched_build_sha256`/`poc_sha256`/`suite_identity_sha256`/`observation_manifest_sha256`/`producer_id`），贯通至 `patch_protocol_evaluator.py` 与 `patch_port.py::make_default_stress_evaluator()`（`bootstrap.py` 属既有未提交工作树故保持未动）。
+  - `classify_stress_binding_strength()` 显式区分 `cryptographically_bound` / `historical_sibling_unbound` / `binding_mismatch`（错绑立即 fail-closed 拒绝）。Fleet-12 复核 v2（`fleet_12_strict_patch_audit.md`）确认 **12/12 三入口严格一致、0 剥离误判**，并诚实标注历史 Stress 绑定强度为 `historical_sibling_unbound=12/12`（不补造字段）、功能回归层级为 `exit_code_only=12/12`。
+  - 能力记分卡升级至 `capability-baseline-scorecard/2`，明确分列单元层与正式组合路径成绩；Phase 2.5 定向回归 + 架构守卫 **226 passed, 0 failed（106.12s）**，满足进入 Phase 3 全部准入条件。
+
 ## 2026-12-27 P0 可信验证统一与六类语义功能回归升级（`52d5a2ed`）、Fleet-12 原件复核与能力基线记分卡（0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。响应外部能力评审指出的两大 P0 断点（补丁严格验证多处分叉、功能回归停留在 `exit_code == 0`），完成工程落地与量化实测：
