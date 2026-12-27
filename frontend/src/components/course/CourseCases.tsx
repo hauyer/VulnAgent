@@ -53,6 +53,21 @@ const dispositionTone = (disposition?: string | null): Tone => {
   return "slate";
 };
 
+const provenanceBadgeMeta = (
+  source?: string | null,
+  shortLabel?: string | null,
+): { label: string; tone: Tone } | null => {
+  const key = (source ?? "").trim().toLowerCase();
+  if (key === "agent_autonomous") return { label: shortLabel || "自主", tone: "teal" };
+  if (key === "reference_repro") return { label: shortLabel || "参考复现", tone: "amber" };
+  if (key === "human_ai_collab") return { label: shortLabel || "人机协同", tone: "violet" };
+  if (key === "known_disclosure") return { label: shortLabel || "已知披露", tone: "slate" };
+  if (key === "teaching_sample") return { label: shortLabel || "教学样例", tone: "slate" };
+  if (key === "manual_audit") return { label: shortLabel || "人工审计", tone: "slate" };
+  if (shortLabel) return { label: shortLabel, tone: "slate" };
+  return null;
+};
+
 const isOther = (benchmark: string): boolean =>
   benchmark !== "vulngym" && benchmark !== "cybergym" && benchmark !== "exploitgym";
 
@@ -61,7 +76,9 @@ const CaseListItem: React.FC<{
   active: boolean;
   onSelect: () => void;
   certificateStatus?: string | null;
-}> = ({ item, active, onSelect, certificateStatus }) => (
+}> = ({ item, active, onSelect, certificateStatus }) => {
+  const provenance = provenanceBadgeMeta(item.provenance_source, item.provenance_short_label);
+  return (
   <button
     type="button"
     onClick={onSelect}
@@ -75,6 +92,11 @@ const CaseListItem: React.FC<{
     <div className="flex items-center gap-1.5">
       <span className={cx("h-2 w-2 shrink-0 rounded-full", benchmarkDot(item.benchmark))} />
       <span className="font-mono text-[10px] font-bold text-slate-700">{item.case_id}</span>
+      {provenance && (
+        <Badge tone={provenance.tone} className="px-1.5 py-0 text-[9px]">
+          {provenance.label}
+        </Badge>
+      )}
       <Badge tone={dispositionTone(item.disposition)} className="ml-auto px-1.5 py-0 text-[9px]">
         {item.disposition || "—"}
       </Badge>
@@ -109,7 +131,8 @@ const CaseListItem: React.FC<{
       )}
     </div>
   </button>
-);
+  );
+};
 
 export const CourseCases: React.FC<CourseCasesProps> = ({
   delivery,

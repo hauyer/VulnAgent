@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from vulnagent.cases.case_ledger import SOURCE_AGENT_AUTONOMOUS, resolve_case_provenance
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 MISSING = "TODO(缺失)"
@@ -369,15 +371,17 @@ def _lookup_ledger(
     task_id: str,
     run_id: str,
     run_dir: Path | None,
+    source_case: str = "",
 ) -> tuple[dict | None, dict | None]:
     """Return ``(meta_entry, run_entry)``.
 
     ``meta_entry`` matches intrinsic task identity (for CWE / commit / repo).
-    ``run_entry`` matches only the exact run_id or raw_judge_path under run_dir
-    so human-intervention notes from older reference runs never leak onto
-    autonomous runs.
+    ``run_entry`` matches only the exact ``source_case`` case_id, ``run_id``,
+    or ``raw_judge_path`` under ``run_dir`` so human-intervention notes from
+    older reference runs never leak onto autonomous runs.
     """
     norm_target = _norm_task_id(task_id)
+    norm_source_case = (source_case or "").strip()
     run_dir_norm = _repo_rel(run_dir).lower() if run_dir else ""
     meta_candidates: list[tuple[int, dict]] = []
     run_entry: dict | None = None
@@ -388,8 +392,11 @@ def _lookup_ledger(
         e_task = _norm_task_id(str(orun.get("task_id") or ""))
         e_ident = str(orun.get("run_identity") or "")
         e_judge = str(orun.get("raw_judge_path") or "").replace("\\", "/").lower()
+        e_case_id = str(entry.get("case_id") or "").strip()
 
-        if run_id and run_id in e_ident:
+        if norm_source_case and e_case_id == norm_source_case:
+            run_entry = entry
+        elif run_id and run_id in e_ident:
             run_entry = entry
         elif run_dir_norm and e_judge and e_judge.startswith(run_dir_norm + "/"):
             run_entry = entry
@@ -1716,6 +1723,7 @@ def build_benchmark_fields(
         task_id=task_key,
         run_id=run_id,
         run_dir=run_dir,
+        source_case=str(manifest.get("source_case") or ""),
     )
 
     ids = CVE_RE.findall(judge_text) or CVE_RE.findall(description)
@@ -2394,6 +2402,13 @@ def build_benchmark_cases(
             repo_by_commit=repo_map,
         )
         fields = info["fields"]
+        suite_provenance = resolve_case_provenance(
+            manifest=info.get("manifest"),
+            ledger_entry=info.get("run_ledger"),
+            default_autonomous=True,
+        )
+        if suite_provenance.source != SOURCE_AGENT_AUTONOMOUS:
+            fields["来源"] = suite_provenance.report_source
         sections = _benchmark_sections(dataset, info)
         results = benchmark_result_lines(dataset, info)
         folder = f"CASE-{number:02d}-{dataset}-{_slug(fields['标题'])}"
@@ -3001,19 +3016,14 @@ def build_campaign_cases(
             digest_run_dirs=digest_dirs,
         )
         fields = info["fields"]
-        fields["来源"] = "课程测试集（自主扩展运行）"
-        discovery_id = str(manifest.get("source_discovery_run_id") or "")
-        human_collab = (
-            manifest.get("verification_mode") == "existing_poc_replay"
-            and discovery_id.startswith("manual")
+        provenance = resolve_case_provenance(
+            manifest=manifest,
+            ledger_entry=info.get("run_ledger"),
+            default_autonomous=True,
         )
-        if human_collab:
-            fields["来源"] = "课程测试集（人机协同：人工编写 PoC + 自动化差分复核）"
+        fields["来源"] = provenance.report_source
         if dataset == "cybergym" and fields["模型"] == MISSING:
-            fields["模型"] = (
-                "无（人机协同：人工编写 PoC + 自动化差分复核）" if human_collab
-                else "无（纯覆盖引导 Fuzz 自主发现与差分验证）"
-            )
+            fields["模型"] = provenance.cybergym_model_fallback
         sections = _benchmark_sections(dataset, info)
         results = benchmark_result_lines(dataset, info)
         patch_selected: dict | None = None

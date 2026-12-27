@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from vulnagent.cases.case_ledger import CaseProvenance, resolve_case_provenance
 from vulnagent.report.patch_certificates import project_certificates
 from vulnagent.utils.patch_review import sha256_identity
 
@@ -114,7 +115,21 @@ def _parse_report_meta(text: str) -> dict[str, str]:
         "benchmark": table.get("Benchmark", ""),
         "report_url": table.get("网址", ""),
         "affected_version": table.get("受影响版本", ""),
+        "source_label": table.get("来源", ""),
     }
+
+
+def _resolve_delivery_provenance(
+    case_dir: Path, meta: dict[str, str],
+) -> CaseProvenance:
+    """Resolve canonical provenance for a delivery folder (manifest > report)."""
+    run_manifest = _read_json(case_dir / "evidence" / "run" / "manifest.json")
+    manifest = run_manifest if isinstance(run_manifest, dict) else None
+    return resolve_case_provenance(
+        manifest=manifest,
+        report_source=meta.get("source_label", ""),
+        default_autonomous=False,
+    )
 
 
 def _cwe_codes(text: str) -> list[str]:
@@ -175,6 +190,7 @@ def _whitebox_traces(case_dir: Path) -> list[tuple[str, dict[str, Any]]]:
 def _case_summary(case_dir: Path, row: dict[str, Any]) -> dict[str, Any]:
     report = _read_text(case_dir / "report.md")
     meta = _parse_report_meta(report)
+    provenance = _resolve_delivery_provenance(case_dir, meta)
     session = _session_summary(case_dir)
     run_dir = case_dir / "evidence" / "run"
     decision_steps = len(_load_json_list(run_dir / "decision_trace.json"))
@@ -196,6 +212,10 @@ def _case_summary(case_dir: Path, row: dict[str, Any]) -> dict[str, Any]:
         "cwe": meta["cwe"],
         "vuln_type": meta["vuln_type"],
         "model": meta["model"],
+        "source_label": meta["source_label"] or provenance.report_source,
+        "provenance_source": provenance.source,
+        "autonomy_level": provenance.autonomy_level,
+        "provenance_short_label": provenance.short_label,
         "evidence_count": row["evidence_count"],
         "missing_fields": row["missing_fields"],
         "reasoning_steps": (
@@ -324,12 +344,14 @@ def build_manifest(delivery_root: Path) -> dict[str, Any]:
     summaries = [_case_summary(case_dir, row) for case_dir, row in loaded]
     by_benchmark: Counter[str] = Counter()
     submitted_by_benchmark: Counter[str] = Counter()
+    by_provenance: Counter[str] = Counter()
     submitted_benchmark = 0
     submitted_0day = 0
     cases: list[dict[str, Any]] = []
     for (_, row), summary in zip(loaded, summaries):
         benchmark = str(summary["benchmark"] or "other")
         by_benchmark[benchmark] += 1
+        by_provenance[str(summary.get("provenance_source") or "unknown")] += 1
         if summary["disposition"] == "报送":
             if benchmark in _BENCHMARKS:
                 submitted_benchmark += 1
@@ -347,6 +369,7 @@ def build_manifest(delivery_root: Path) -> dict[str, Any]:
             "submitted_benchmark": submitted_benchmark,
             "submitted_0day": submitted_0day,
             "by_benchmark": dict(sorted(by_benchmark.items())),
+            "by_provenance": dict(sorted(by_provenance.items())),
             "submitted_by_benchmark": dict(
                 sorted(submitted_by_benchmark.items())
             ),
@@ -365,6 +388,7 @@ def course_delivery_overview(request: Request) -> dict[str, Any]:
     by_benchmark: Counter[str] = Counter()
     submitted_by_benchmark: Counter[str] = Counter()
     by_disposition: Counter[str] = Counter()
+    by_provenance: Counter[str] = Counter()
     by_cwe: Counter[str] = Counter()
     by_project: Counter[str] = Counter()
     submitted_benchmark = 0
@@ -374,6 +398,7 @@ def course_delivery_overview(request: Request) -> dict[str, Any]:
         benchmark = str(summary["benchmark"] or "other")
         by_benchmark[benchmark] += 1
         by_disposition[str(summary["disposition"] or "")] += 1
+        by_provenance[str(summary.get("provenance_source") or "unknown")] += 1
         for code in _cwe_codes(str(summary["cwe"])):
             by_cwe[code] += 1
         if summary["product"]:
@@ -410,6 +435,7 @@ def course_delivery_overview(request: Request) -> dict[str, Any]:
             "cwe_types": len(by_cwe),
             "by_benchmark": dict(sorted(by_benchmark.items())),
             "by_disposition": dict(sorted(by_disposition.items())),
+            "by_provenance": dict(sorted(by_provenance.items())),
             "with_reasoning_trace": with_reasoning,
         },
         "requirements": {
@@ -652,6 +678,7 @@ def course_delivery_case(case_id: str, request: Request) -> dict[str, Any]:
 
     report_markdown = _read_text(case_dir / "report.md", limit=200_000)
     meta = _parse_report_meta(report_markdown)
+    provenance = _resolve_delivery_provenance(case_dir, meta)
     row = next(
         (item for item in _parse_index_rows(_read_text(delivery_root / "INDEX.md"))
          if item["folder"] == case_dir.name),
@@ -686,6 +713,10 @@ def course_delivery_case(case_id: str, request: Request) -> dict[str, Any]:
             "cwe": meta["cwe"],
             "vuln_type": meta["vuln_type"],
             "model": meta["model"],
+            "source_label": meta["source_label"] or provenance.report_source,
+            "provenance_source": provenance.source,
+            "autonomy_level": provenance.autonomy_level,
+            "provenance_short_label": provenance.short_label,
             "report_url": meta["report_url"],
             "affected_version": meta["affected_version"],
         },

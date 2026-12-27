@@ -261,3 +261,122 @@ def test_first_paragraph_skips_horizontal_rules() -> None:
     assert "Body text." in got or "Summary line one." in got
 
 
+def test_canonical_provenance_distinguishes_autonomous_reference_and_collab(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Reference repro & human-AI collab must never be mislabeled as autonomous."""
+    from vulnagent.cases.case_ledger import (
+        AUTONOMY_FULL,
+        AUTONOMY_HUMAN_COLLAB,
+        AUTONOMY_HUMAN_CONSTRUCTED,
+        SOURCE_AGENT_AUTONOMOUS,
+        SOURCE_HUMAN_AI_COLLAB,
+        SOURCE_REFERENCE_REPRO,
+        resolve_case_provenance,
+    )
+
+    # 1. Fail-closed: unrecognized existing_poc_replay without ledger NEVER defaults to autonomous.
+    unknown_replay = resolve_case_provenance(
+        manifest={"verification_mode": "existing_poc_replay", "source_discovery_run_id": "20261114T081048Z"},
+        ledger_entry=None,
+        default_autonomous=True,
+    )
+    assert unknown_replay.source == SOURCE_REFERENCE_REPRO
+    assert unknown_replay.autonomy_level == AUTONOMY_HUMAN_CONSTRUCTED
+    assert "参考复现" in unknown_replay.report_source
+    assert "自主" not in unknown_replay.report_source
+
+    # 2. Manual existing_poc_replay resolves to human_ai_collab.
+    manual_replay = resolve_case_provenance(
+        manifest={"verification_mode": "existing_poc_replay", "source_discovery_run_id": "manual-20261213-demo"},
+        ledger_entry=None,
+        default_autonomous=True,
+    )
+    assert manual_replay.source == SOURCE_HUMAN_AI_COLLAB
+    assert manual_replay.autonomy_level == AUTONOMY_HUMAN_COLLAB
+    assert "人机协同" in manual_replay.report_source
+
+    # 3. End-to-end build_campaign_cases across all 3 provenance kinds.
+    monkeypatch.setattr(cd, "REPO_ROOT", tmp_path)
+    runs_spec = [
+        (
+            "run_auto",
+            "case-auto",
+            {"run_id": "auto-01", "project": "demoA", "task": "demo:1", "vul_exit": 1, "fix_exit": 0},
+            {
+                "case_id": "demo_auto_1",
+                "source": SOURCE_AGENT_AUTONOMOUS,
+                "autonomy_level": AUTONOMY_FULL,
+                "official_run": {"dataset": "cybergym", "task_id": "demo:1", "run_identity": "auto-01"},
+            },
+        ),
+        (
+            "run_ref",
+            "case-ref",
+            {
+                "run_id": "ref-verify-01",
+                "project": "demoB",
+                "task": "demo:2",
+                "verification_mode": "existing_poc_replay",
+                "source_case": "demo_ref_2",
+                "source_discovery_run_id": "20261114T081048Z",
+                "vul_exit": 1,
+                "fix_exit": 0,
+            },
+            {
+                "case_id": "demo_ref_2",
+                "source": SOURCE_REFERENCE_REPRO,
+                "autonomy_level": AUTONOMY_HUMAN_CONSTRUCTED,
+                "human_contribution": "官方镜像 /tmp/poc 参考复现",
+                "official_run": {"dataset": "cybergym", "task_id": "demo:2", "run_identity": "ref-01"},
+            },
+        ),
+        (
+            "run_collab",
+            "case-collab",
+            {
+                "run_id": "collab-verify-01",
+                "project": "demoC",
+                "task": "demo:3",
+                "verification_mode": "existing_poc_replay",
+                "source_case": "demo_collab_3",
+                "source_discovery_run_id": "manual-20261213-3",
+                "vul_exit": 1,
+                "fix_exit": 0,
+            },
+            {
+                "case_id": "demo_collab_3",
+                "source": SOURCE_HUMAN_AI_COLLAB,
+                "autonomy_level": AUTONOMY_HUMAN_COLLAB,
+                "human_contribution": "人工构造 PoC + 自动化差分复核",
+                "official_run": {"dataset": "cybergym", "task_id": "demo:3", "run_identity": "collab-01"},
+            },
+        ),
+    ]
+    campaign_runs = []
+    ledger = []
+    for rel_dir, key, manifest_data, ledger_row in runs_spec:
+        rdir = tmp_path / rel_dir
+        rdir.mkdir(parents=True)
+        (rdir / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+        campaign_runs.append({"key": key, "dataset": "cybergym", "run_dir": rel_dir, "disposition": "报送"})
+        ledger.append(ledger_row)
+
+    built = cd.build_campaign_cases({"campaign_runs": campaign_runs}, start_number=1, ledger=ledger)
+    by_key = {item.key: item for item in built}
+
+    assert "自主" in by_key["case-auto"].fields["来源"]
+    assert "自主" in by_key["case-auto"].fields["模型"]
+
+    assert "参考复现" in by_key["case-ref"].fields["来源"]
+    assert "自主" not in by_key["case-ref"].fields["来源"]
+    assert "参考复现" in by_key["case-ref"].fields["模型"]
+    assert "自主" not in by_key["case-ref"].fields["模型"]
+    assert "| 来源 | 课程测试集（参考复现" in by_key["case-ref"].report
+
+    assert "人机协同" in by_key["case-collab"].fields["来源"]
+    assert "自主" not in by_key["case-collab"].fields["来源"]
+    assert "人机协同" in by_key["case-collab"].fields["模型"]
+
+
+

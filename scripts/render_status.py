@@ -102,10 +102,17 @@ def render_table() -> str:
             audit = None
         if audit is not None:
             counts = audit["counts"]
+            by_src = counts.get("strict_eligible_roots_by_source") or {}
+            src_detail = (
+                "（"
+                + " / ".join(f"{k}={v}" for k, v in sorted(by_src.items()))
+                + "）"
+                if by_src else ""
+            )
             lines += [
                 "",
                 f"- 案例台账条目：{len(ledger)} 条；严格合格独立根因 "
-                f"{counts['strict_eligible_roots']}/{counts['course_requirement']}；"
+                f"{counts['strict_eligible_roots']}/{counts['course_requirement']}{src_detail}；"
                 f"原件可回查后 "
                 f"{counts['strict_eligible_roots_with_available_originals']}/"
                 f"{counts['course_requirement']}；"

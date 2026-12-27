@@ -87,11 +87,14 @@ def test_missing_original_is_reported_without_being_substituted(tmp_path: Path) 
 
     assert audit["schema"] == AUDIT_SCHEMA
     assert audit["counts"]["strict_eligible_roots"] == 1
+    assert audit["counts"]["strict_eligible_roots_by_source"] == {"reference_repro": 1}
     assert audit["counts"]["official_passes"] == 1
     assert audit["counts"]["official_originals_missing"] == 1
     assert audit["counts"]["strict_counted_with_missing_original"] == 1
     assert audit["counts"]["release_eligible_rows"] == 0
     row = audit["cases"][0]
+    assert row["source"] == "reference_repro"
+    assert row["autonomy_level"] == "human_constructed"
     assert row["strict_counted"] is True
     assert row["release_counted"] is False
     assert "official_original_missing" in row["release_reasons"]

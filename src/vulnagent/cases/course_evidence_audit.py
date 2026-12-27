@@ -179,6 +179,7 @@ def audit_case_evidence(
     """Build one deterministic, read-only per-case evidence table."""
     root = repository_root.resolve()
     strict_roots: set[str] = set()
+    strict_roots_by_source: dict[str, set[str]] = {}
     rows: list[dict[str, Any]] = []
     reasons: dict[str, int] = {}
     for entry in ledger:
@@ -188,7 +189,9 @@ def audit_case_evidence(
                 reasons[reason] = reasons.get(reason, 0) + 1
         strict = decision.status == COURSE_ELIGIBLE
         if strict and entry.root_cause_key.strip():
-            strict_roots.add(entry.root_cause_key.strip())
+            rk = entry.root_cause_key.strip()
+            strict_roots.add(rk)
+            strict_roots_by_source.setdefault(entry.source or "unknown", set()).add(rk)
         official = entry.official_run
         official_check = (
             check_declared_file(root, official.raw_judge_path)
@@ -216,6 +219,8 @@ def audit_case_evidence(
             "case_id": entry.case_id,
             "project": entry.project,
             "root_cause_key": entry.root_cause_key,
+            "source": entry.source,
+            "autonomy_level": entry.autonomy_level,
             "recorded_course_eligibility": entry.course_eligibility,
             "strict_eligibility": decision.status,
             "strict_reasons": list(decision.reasons),
@@ -263,6 +268,9 @@ def audit_case_evidence(
             ),
             "strict_eligible_rows": len(strict_rows),
             "strict_eligible_roots": len(strict_roots),
+            "strict_eligible_roots_by_source": {
+                key: len(roots) for key, roots in sorted(strict_roots_by_source.items())
+            },
             "strict_eligible_roots_with_available_originals": len(gated_roots),
             "release_eligible_rows": sum(row["release_counted"] for row in rows),
             "course_requirement": course_requirement,
@@ -304,6 +312,14 @@ def render_markdown(audit: dict[str, Any]) -> str:
         f"- recorded eligible: {counts['recorded_eligible']}",
         f"- strict eligible roots: {counts['strict_eligible_roots']} / "
         f"{counts['course_requirement']} (gap {counts['strict_gap']})",
+        f"- strict eligible roots by source: "
+        + (
+            ", ".join(
+                f"{src}={cnt}"
+                for src, cnt in sorted((counts.get("strict_eligible_roots_by_source") or {}).items())
+            )
+            or "none"
+        ),
         f"- evidence-gated eligible roots: "
         f"{counts['strict_eligible_roots_with_available_originals']} / "
         f"{counts['course_requirement']} (gap {counts['evidence_gated_gap']})",
@@ -316,14 +332,15 @@ def render_markdown(audit: dict[str, Any]) -> str:
         "",
         "## Per-case evidence",
         "",
-        "| case | strict | release | official | original | same-name candidates |",
-        "|---|---:|---:|---:|---|---|",
+        "| case | source | autonomy | strict | release | official | original | same-name candidates |",
+        "|---|---|---|---:|---:|---:|---|---|",
     ]
     for row in audit["cases"]:
         original = row["official_original"]
         candidates = ", ".join(item["path"] for item in row["same_name_candidates"]) or "—"
         lines.append(
-            f"| `{row['case_id']}` | {row['strict_eligibility']} | "
+            f"| `{row['case_id']}` | `{row.get('source', '')}` | `{row.get('autonomy_level', '')}` | "
+            f"{row['strict_eligibility']} | "
             f"{'yes' if row['release_counted'] else 'no'} | "
             f"{'yes' if row['official_pass'] else 'no'} | "
             f"{original['status']} | {candidates} |"

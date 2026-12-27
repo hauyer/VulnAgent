@@ -920,6 +920,10 @@ export interface CourseDeliveryCaseSummary {
   cwe: string;
   vuln_type: string;
   model: string;
+  source_label?: string;
+  provenance_source?: string;
+  autonomy_level?: string;
+  provenance_short_label?: string;
   evidence_count: number;
   missing_fields: number;
   reasoning_steps: number;
@@ -938,6 +942,7 @@ export interface CourseDeliveryOverview {
     cwe_types?: number;
     by_benchmark: Record<string, number>;
     by_disposition: Record<string, number>;
+    by_provenance?: Record<string, number>;
     with_reasoning_trace: number;
   };
   requirements: {
@@ -1337,6 +1342,10 @@ export interface CourseDeliveryCaseDetail {
     cwe: string;
     vuln_type: string;
     model: string;
+    source_label?: string;
+    provenance_source?: string;
+    autonomy_level?: string;
+    provenance_short_label?: string;
     report_url: string;
     affected_version: string;
   };

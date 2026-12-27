@@ -72,6 +72,14 @@ const dispositionTone = (disposition?: string | null): Tone => {
   return "slate";
 };
 
+const provenanceTone = (source?: string | null): Tone => {
+  const key = (source ?? "").trim().toLowerCase();
+  if (key === "agent_autonomous") return "teal";
+  if (key === "reference_repro") return "amber";
+  if (key === "human_ai_collab") return "violet";
+  return "slate";
+};
+
 const statusDot = (status?: string | null) => {
   const value = (status ?? "").toLowerCase();
   if (value === "error" || value === "failed" || value === "denied") return "bg-rose-500";
@@ -795,6 +803,11 @@ export const ReasoningStudio: React.FC<ReasoningStudioProps> = ({ detail, loadin
           <Badge tone={dispositionTone(detail.meta.disposition)} dot>
             {detail.meta.disposition || "未标注"}
           </Badge>
+          {detail.meta.provenance_short_label && (
+            <Badge tone={provenanceTone(detail.meta.provenance_source)}>
+              {detail.meta.provenance_short_label}
+            </Badge>
+          )}
           <Badge tone="indigo">{detail.meta.cwe || "CWE —"}</Badge>
           <span className="truncate text-[11px] font-semibold text-slate-500">{detail.meta.product}</span>
           <span className="ml-auto truncate font-mono text-[10px] text-slate-400">{detail.meta.model}</span>

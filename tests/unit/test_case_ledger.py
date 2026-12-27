@@ -275,6 +275,7 @@ async def test_course_api_requires_both_official_results_linked_to_eligible_root
     result = await get_course_cases_overview(request)
     assert result["course_requirements_met"]
     assert result["counts"] == dict(entries=12, eligible=10, official=2, independent=10)
+    assert result["provenance_breakdown"]["strict_by_source"] == {"agent_autonomous": 10}
     for key in ("eligible", "independent", "official"):
         assert result["counts"][key] == sum(row[f"counts_as_{key}"] for row in result["cases"])
     entries[-1] = replace(entries[-1], root_cause_key="unlinked")

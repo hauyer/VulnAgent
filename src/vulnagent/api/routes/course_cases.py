@@ -22,6 +22,7 @@ from vulnagent.cases.case_ledger import (
     BENCHMARK_VULNGYM,
     CaseEntry,
     CaseLedger,
+    provenance_for_source,
     reviewed_course_eligibility,
 )
 
@@ -137,6 +138,7 @@ def _official_run(entry: CaseEntry) -> dict[str, Any] | None:
 def _case_row(entry: CaseEntry, repository_root: Path) -> dict[str, Any]:
     decision = reviewed_course_eligibility(entry)
     trace = _trace_steps(repository_root, entry)
+    provenance = provenance_for_source(entry.source, entry.autonomy_level)
     return {
         "case_id": entry.case_id,
         "project": entry.project,
@@ -148,6 +150,7 @@ def _case_row(entry: CaseEntry, repository_root: Path) -> dict[str, Any]:
         "harm_statement": entry.harm_statement,
         "source": entry.source,
         "autonomy": entry.autonomy_level,
+        "provenance_label": provenance.short_label,
         "root_cause_independence": entry.root_cause_independence,
         "course_eligibility": decision.status,
         "recorded_course_eligibility": entry.course_eligibility,
@@ -215,8 +218,9 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             "severity": "",
             "severity_basis": "",
             "harm_statement": "",
-            "source": "course_delivery",
-            "autonomy": "",
+            "source": str(item.get("provenance_source") or "course_delivery"),
+            "autonomy": str(item.get("autonomy_level") or ""),
+            "provenance_label": str(item.get("provenance_short_label") or ""),
             "root_cause_independence": "",
             "course_eligibility": "unverified",
             "eligibility_reasons": ["delivery_only_no_ledger_decision"],
@@ -269,6 +273,7 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "requirements": requirements,
         "counts": counts,
+        "provenance_breakdown": {"strict_by_source": {}},
         "cases": rows,
     }
 
@@ -344,9 +349,19 @@ async def get_course_cases_overview(request: Request) -> dict[str, Any]:
         row["counts_as_official"] = entry.case_id in official.get(entry.benchmark, {})
         rows.append(row)
     rows.sort(key=lambda row: (not row["counts_as_eligible"], row["case_id"]))
+    strict_roots_by_source: dict[str, set[str]] = {}
+    for entry in ledger.course_eligible_cases(evidence_root=repository_root):
+        rk = entry.root_cause_key.strip()
+        if rk:
+            strict_roots_by_source.setdefault(entry.source or "unknown", set()).add(rk)
     counts = {
         "entries": len(rows), "eligible": len(eligible), "independent": len(independent),
         "official": sum(len(group) for group in official.values()),
+    }
+    provenance_breakdown = {
+        "strict_by_source": {
+            key: len(roots) for key, roots in sorted(strict_roots_by_source.items())
+        },
     }
     conditions = matrix["conditions"]
     requirements = {
@@ -364,6 +379,7 @@ async def get_course_cases_overview(request: Request) -> dict[str, Any]:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "requirements": requirements,
         "counts": counts,
+        "provenance_breakdown": provenance_breakdown,
         "cases": rows,
     }
 

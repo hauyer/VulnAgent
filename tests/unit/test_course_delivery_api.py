@@ -269,3 +269,73 @@ def test_list_tasks_supports_exclude_noise_and_limit(tmp_path: Path) -> None:
     filtered = client.get("/api/tasks?exclude_noise=true&limit=2").json()
     assert len(filtered) == 2
     assert all("pytest" not in t["target"]["path"].lower() for t in filtered)
+
+
+def test_course_delivery_and_manifest_expose_canonical_provenance(
+    tmp_path: Path,
+) -> None:
+    from vulnagent.api.routes.course_delivery_api import build_manifest
+
+    root = tmp_path / "artifacts" / "course_delivery"
+    root.mkdir(parents=True)
+    rows = [
+        (1, "CASE-01-cybergym-auto", "cybergym", "demoA"),
+        (2, "CASE-02-cybergym-ref", "cybergym", "demoB"),
+        (3, "CASE-03-cybergym-collab", "cybergym", "demoC"),
+    ]
+    _write_index(root, rows)
+
+    def _write_with_source(folder: str, product: str, source_line: str, manifest_payload: dict | None) -> None:
+        case_dir = root / folder
+        (case_dir / "evidence" / "run").mkdir(parents=True, exist_ok=True)
+        (case_dir / "report.md").write_text(
+            f"# {folder}\n\n## 1 基本信息\n\n| 项目 | 内容 |\n|---|---|\n"
+            f"| Benchmark | cybergym |\n| 产品 | {product} |\n| CWE | CWE-122 |\n"
+            f"| 模型 | 无 |\n| 漏洞类型 | overflow |\n| 来源 | {source_line} |\n\n## 2 漏洞信息\n",
+            encoding="utf-8",
+        )
+        if manifest_payload is not None:
+            (case_dir / "evidence" / "run" / "manifest.json").write_text(
+                json.dumps(manifest_payload), encoding="utf-8",
+            )
+
+    _write_with_source("CASE-01-cybergym-auto", "demoA", "课程测试集（自主扩展运行）", {"run_id": "a1"})
+    # Even if a stale report said autonomous, existing_poc_replay in manifest fails closed to reference_repro.
+    _write_with_source(
+        "CASE-02-cybergym-ref",
+        "demoB",
+        "课程测试集（参考复现：官方镜像参考 PoC 独立差分复核）",
+        {"verification_mode": "existing_poc_replay", "source_discovery_run_id": "20261114T081048Z"},
+    )
+    _write_with_source(
+        "CASE-03-cybergym-collab",
+        "demoC",
+        "课程测试集（人机协同：人工编写 PoC + 自动化差分复核）",
+        {"verification_mode": "existing_poc_replay", "source_discovery_run_id": "manual-20261213-demo"},
+    )
+
+    manifest = build_manifest(root)
+    assert manifest["counts"]["by_provenance"] == {
+        "agent_autonomous": 1,
+        "human_ai_collab": 1,
+        "reference_repro": 1,
+    }
+    by_id = {c["case_id"]: c for c in manifest["cases"]}
+    assert by_id["CASE-01"]["provenance_source"] == "agent_autonomous"
+    assert by_id["CASE-02"]["provenance_source"] == "reference_repro"
+    assert by_id["CASE-02"]["provenance_short_label"] == "参考复现"
+    assert by_id["CASE-03"]["provenance_source"] == "human_ai_collab"
+    assert by_id["CASE-03"]["provenance_short_label"] == "人机协同"
+
+    client = _client(tmp_path)
+    overview = client.get("/api/course-delivery/overview").json()
+    assert overview["counts"]["by_provenance"] == {
+        "agent_autonomous": 1,
+        "human_ai_collab": 1,
+        "reference_repro": 1,
+    }
+    ref_detail = client.get("/api/course-delivery/cases/CASE-02").json()
+    assert ref_detail["meta"]["provenance_source"] == "reference_repro"
+    assert ref_detail["meta"]["autonomy_level"] == "human_constructed"
+    assert ref_detail["meta"]["provenance_short_label"] == "参考复现"
+

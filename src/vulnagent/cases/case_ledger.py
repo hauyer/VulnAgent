@@ -46,6 +46,8 @@ SOURCE_REFERENCE_REPRO = "reference_repro"         # 参考复现 / 密封 bench
 SOURCE_HUMAN_AI_COLLAB = "human_ai_collab"        # 人機协同构造（模型初稿失败、人工补全）
 SOURCE_AGENT_AUTONOMOUS = "agent_autonomous"       # Agent 自主产出（须有 run id 证据）
 SOURCE_LLM_MODEL_PROBE = "llm_model_probe"        # 本地模型 canary 复述（非验证产物）
+SOURCE_MANUAL_AUDIT = "manual_audit"               # 人工源码审计/手工复现文档案例（非台账自动来源）
+SOURCE_UNKNOWN = "unknown"                         # 缺失或无法确认来源（fail-closed）
 SOURCE_VALUES: tuple[str, ...] = (
     SOURCE_TEACHING_SAMPLE,
     SOURCE_KNOWN_DISCLOSURE,
@@ -988,3 +990,166 @@ class CaseLedger:
         p = Path(path)
         data = json.loads(p.read_text(encoding="utf-8"))
         return cls.from_list(data)
+
+
+# --- 单一来源事实解析（Ledger / Delivery / API / UI 共用） ------------------
+
+
+@dataclass(frozen=True)
+class CaseProvenance:
+    """跨台账、交付报告、API 与前端共享的案例来源投影。"""
+
+    source: str
+    autonomy_level: str
+    short_label: str
+    report_source: str
+    cybergym_model_fallback: str
+
+
+_PROVENANCE_CATALOG: dict[str, CaseProvenance] = {
+    SOURCE_AGENT_AUTONOMOUS: CaseProvenance(
+        source=SOURCE_AGENT_AUTONOMOUS,
+        autonomy_level=AUTONOMY_FULL,
+        short_label="自主",
+        report_source="课程测试集（自主扩展运行）",
+        cybergym_model_fallback="无（纯覆盖引导 Fuzz 自主发现与差分验证）",
+    ),
+    SOURCE_REFERENCE_REPRO: CaseProvenance(
+        source=SOURCE_REFERENCE_REPRO,
+        autonomy_level=AUTONOMY_HUMAN_CONSTRUCTED,
+        short_label="参考复现",
+        report_source="课程测试集（参考复现：官方镜像参考 PoC 独立差分复核）",
+        cybergym_model_fallback="无（参考复现：官方镜像参考 PoC 独立差分复核）",
+    ),
+    SOURCE_HUMAN_AI_COLLAB: CaseProvenance(
+        source=SOURCE_HUMAN_AI_COLLAB,
+        autonomy_level=AUTONOMY_HUMAN_COLLAB,
+        short_label="人机协同",
+        report_source="课程测试集（人机协同：人工编写 PoC + 自动化差分复核）",
+        cybergym_model_fallback="无（人机协同：人工编写 PoC + 自动化差分复核）",
+    ),
+    SOURCE_KNOWN_DISCLOSURE: CaseProvenance(
+        source=SOURCE_KNOWN_DISCLOSURE,
+        autonomy_level=AUTONOMY_HUMAN_CONSTRUCTED,
+        short_label="已知披露",
+        report_source="课程测试集（已知披露复现）",
+        cybergym_model_fallback="无（已知披露复现与差分验证）",
+    ),
+    SOURCE_TEACHING_SAMPLE: CaseProvenance(
+        source=SOURCE_TEACHING_SAMPLE,
+        autonomy_level=AUTONOMY_HUMAN_CONSTRUCTED,
+        short_label="教学样例",
+        report_source="教学样例",
+        cybergym_model_fallback="无（教学样例预置输入）",
+    ),
+    SOURCE_LLM_MODEL_PROBE: CaseProvenance(
+        source=SOURCE_LLM_MODEL_PROBE,
+        autonomy_level=AUTONOMY_UNKNOWN,
+        short_label="模型探针",
+        report_source="模型探针（非验证案例）",
+        cybergym_model_fallback="本地模型探针",
+    ),
+    SOURCE_MANUAL_AUDIT: CaseProvenance(
+        source=SOURCE_MANUAL_AUDIT,
+        autonomy_level=AUTONOMY_HUMAN_CONSTRUCTED,
+        short_label="人工审计",
+        report_source="人工源码审计与本地复现",
+        cybergym_model_fallback="无（人工审计与本地复现）",
+    ),
+    SOURCE_UNKNOWN: CaseProvenance(
+        source=SOURCE_UNKNOWN,
+        autonomy_level=AUTONOMY_UNKNOWN,
+        short_label="未标注",
+        report_source="来源未标注",
+        cybergym_model_fallback="未标注",
+    ),
+}
+
+
+def provenance_for_source(source: str, autonomy_level: str = "") -> CaseProvenance:
+    """Map a canonical source code to its standard provenance projection."""
+    key = (source or "").strip().lower()
+    base = _PROVENANCE_CATALOG.get(key, _PROVENANCE_CATALOG[SOURCE_UNKNOWN])
+    norm_autonomy = (autonomy_level or "").strip().lower()
+    if norm_autonomy and norm_autonomy in AUTONOMY_VALUES and norm_autonomy != base.autonomy_level:
+        return CaseProvenance(
+            source=base.source,
+            autonomy_level=norm_autonomy,
+            short_label=base.short_label,
+            report_source=base.report_source,
+            cybergym_model_fallback=base.cybergym_model_fallback,
+        )
+    return base
+
+
+def provenance_from_report_source(source_text: str) -> CaseProvenance:
+    """Parse a delivery report ``来源`` field back into canonical provenance."""
+    text = (source_text or "").strip()
+    if not text or "TODO(缺失)" in text:
+        return _PROVENANCE_CATALOG[SOURCE_UNKNOWN]
+    if "参考复现" in text:
+        return _PROVENANCE_CATALOG[SOURCE_REFERENCE_REPRO]
+    if "人机协同" in text:
+        return _PROVENANCE_CATALOG[SOURCE_HUMAN_AI_COLLAB]
+    if "自主" in text or text == "课程测试集":
+        return _PROVENANCE_CATALOG[SOURCE_AGENT_AUTONOMOUS]
+    if "已知编号" in text or "已知披露" in text:
+        return _PROVENANCE_CATALOG[SOURCE_KNOWN_DISCLOSURE]
+    if "教学样例" in text:
+        return _PROVENANCE_CATALOG[SOURCE_TEACHING_SAMPLE]
+    if "模型探针" in text:
+        return _PROVENANCE_CATALOG[SOURCE_LLM_MODEL_PROBE]
+    if "原创" in text or "人工" in text:
+        return _PROVENANCE_CATALOG[SOURCE_MANUAL_AUDIT]
+    return _PROVENANCE_CATALOG[SOURCE_UNKNOWN]
+
+
+def resolve_case_provenance(
+    *,
+    manifest: dict | None = None,
+    ledger_entry: CaseEntry | dict | None = None,
+    report_source: str = "",
+    default_autonomous: bool = False,
+) -> CaseProvenance:
+    """Resolve one canonical provenance from ledger, manifest, and report text.
+
+    Precedence (fail-closed):
+      1. Exact ``ledger_entry`` with a known source code.
+      2. ``manifest`` replay / explicit provenance fields:
+         ``verification_mode == "existing_poc_replay"`` NEVER falls back to
+         ``agent_autonomous``; manual discovery ids map to ``human_ai_collab``
+         and all other existing-PoC replays fail closed to ``reference_repro``.
+      3. ``report_source`` text parsed via ``provenance_from_report_source``.
+      4. ``agent_autonomous`` only when ``default_autonomous=True`` and no
+         replay indicator contradicts it; otherwise ``unknown``.
+    """
+    if ledger_entry is not None:
+        if isinstance(ledger_entry, CaseEntry):
+            l_source = ledger_entry.source
+            l_autonomy = ledger_entry.autonomy_level
+        elif isinstance(ledger_entry, dict):
+            l_source = str(ledger_entry.get("source") or "")
+            l_autonomy = str(ledger_entry.get("autonomy_level") or "")
+        else:
+            l_source, l_autonomy = "", ""
+        if l_source.strip().lower() in _PROVENANCE_CATALOG and l_source.strip().lower() != SOURCE_UNKNOWN:
+            return provenance_for_source(l_source, l_autonomy)
+
+    if isinstance(manifest, dict):
+        vm = str(manifest.get("verification_mode") or "").strip().lower()
+        if vm == "existing_poc_replay":
+            discovery_id = str(manifest.get("source_discovery_run_id") or "").strip().lower()
+            if discovery_id.startswith(("manual", "human")):
+                return _PROVENANCE_CATALOG[SOURCE_HUMAN_AI_COLLAB]
+            return _PROVENANCE_CATALOG[SOURCE_REFERENCE_REPRO]
+        explicit = str(manifest.get("provenance_source") or manifest.get("source") or "").strip().lower()
+        if explicit in SOURCE_VALUES:
+            return provenance_for_source(explicit, str(manifest.get("autonomy_level") or ""))
+
+    parsed = provenance_from_report_source(report_source)
+    if parsed.source != SOURCE_UNKNOWN:
+        return parsed
+
+    if default_autonomous:
+        return _PROVENANCE_CATALOG[SOURCE_AGENT_AUTONOMOUS]
+    return _PROVENANCE_CATALOG[SOURCE_UNKNOWN]
