@@ -4,6 +4,21 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Phase 5 长任务可靠性与 12 场景生产故障注入封板（`3ea77a2c`，0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未触碰既有未提交工作树），针对真实 `SQLiteRepository`、`Orchestrator` + `AgentRuntime`、`SpendLedger`、`LonghaulCheckpoint` 与 `verification_recovery` 落地 12 场景生产故障注入矩阵，并在实测中发现并修复 **4 项真实可靠性缺陷**：
+
+- **4 项真实生产可靠性修复（commit `3ea77a2c`）**：
+  1. **`SQLiteRepository._connect()` Windows 文件句柄泄漏（`src/vulnagent/storage/sqlite.py`）**：原 `with sqlite3.connect(...)` 仅提交/回滚事务而不关闭底层连接，高频长任务读写在 Windows 触发 `WinError 32`；现改为 `@contextmanager` 在 `finally:` 确定性调用 `connection.close()`。
+  2. **`SQLiteRepository.compare_and_swap_metadata` 同微秒冲突与活租约缺口（`src/vulnagent/storage/sqlite.py`）**：在 `BEGIN IMMEDIATE` 内补齐 `_guard_task_write(connection, task_id, None)` 阻止活租约期间外部改写元数据，并引入严格单调 `_next_updated_at` 消除 Windows 同微秒版本令牌碰撞（16 线程并发 CAS 0 丢键）。
+  3. **`LonghaulCheckpoint` 损坏崩溃、原子落盘与 `runner_identity` 校验（`src/vulnagent/fuzz/longhaul_checkpoint.py`）**：`save()` 升级为唯一临时文件 + `fsync` + `os.replace` + 规范 `checkpoint_sha256`；`load_with_diagnostics()` 对截断/损坏 JSON 与内容篡改失败闭环返回诊断码而非抛异常；`validate_runner_identity()` 在任何磁盘 I/O 前拒绝含密钥或不可规范 JSON 序列化的 `runner_identity`（落实 AGENTS.md §8）。
+  4. **`SpendLedger` 进程硬杀残留 `reserved` 孤儿扫清与守恒审计（`src/vulnagent/llm/spend_ledger.py`）**：新增原子零退款 `sweep_stale_reservations()` 将超 TTL 强杀残留 `reserved` 行转入 `pending_reconciliation` 供 `report_snapshot()["unresolved"]` 展示及 `reconcile()` 幂等核销；新增 `verify_budget_conservation()` 核验 `tokens_limit - settled - inflight - pending == available`。
+- **12 场景生产故障注入实测（`tests/system/test_phase5_long_task_fault_injection.py` + `artifacts/phase5_long_task_fault_injection_20261227/fault_injection_report.md`）**：
+  - **12/12（100.0%）通过**（独立基准 15.5s；覆盖 F01 READY 断点零重跑恢复 + `in_progress` 崩溃拒绝、F02 脑裂过期代次租约围栏、F03 活租约拒写含 CAS、F04 16 线程并发 CAS 风暴、F05 取消回收与失败报告重绑、F06 阶段超时与未捕获运行时异常收敛、F07 并发重入 `TaskLeaseBusyError`、F08 强杀账本孤儿扫清与 6 线程并发 `reconcile` 恰一次成功、F09 12 线程账本并发竞态、F10 UTC 跨日滚动、F11 检查点损坏/篡改/密钥拦截、F12 `verification_recovery` 零重跑与防篡改）：**孤儿租约 = `0`、静默预算漂移 = `0`**。
+- **能力记分卡 v5 与离线回归门禁（`REMOTE_*=false`）**：
+  - 记分卡升级 `capability-baseline-scorecard/5`（Phase 4 / 6 仍诚实标注 `pending`）；
+  - `test_phase5_long_task_fault_injection.py` + `test_sqlite_repository.py` + `test_model_budget_persistence.py` + `test_longhaul_checkpoint.py` + `test_longhaul_resume_run_id.py` + `test_task_metadata_attachment.py` + `tests/contracts` + `tests/architecture`：**214 passed, 0 failed（175.43s）**。
+
 ## 2026-12-27 Phase 3.5 可靠性评价整改、证据独立性防伪与正式主链只读接入（`3d52a435`，0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未触碰既有未提交工作树），逐项闭合 Phase 3 外部复核指出的全部五类核心问题（A1–A8、B1–B8 与 Group 3 主链消费）：
