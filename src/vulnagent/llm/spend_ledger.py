@@ -650,6 +650,97 @@ class SpendLedger:
             )
             return cursor.rowcount == 1
 
+    def sweep_stale_reservations(
+        self,
+        *,
+        now: datetime | None = None,
+        ttl_seconds: int | None = None,
+        reason: str = "stale_inflight_orphan",
+    ) -> list[str]:
+        """Move expired crashed ``reserved`` attempts into ``pending_reconciliation``.
+
+        A hard-killed process leaves its reservation in ``state='reserved'``
+        forever.  Once ``ttl_seconds`` elapses, this atomic sweep surfaces
+        those orphans in ``unresolved`` so operators and :meth:`reconcile` can
+        close them.  Quotas are NEVER refunded here (AGENTS.md §12.1: a crash
+        does not prove the remote provider did not execute the call).
+        """
+        effective_ttl = (
+            self.inflight_ttl_seconds
+            if ttl_seconds is None
+            else max(0, int(ttl_seconds))
+        )
+        reference = now or datetime.now(timezone.utc)
+        cutoff = (reference - timedelta(seconds=effective_ttl)).isoformat(
+            timespec="seconds"
+        )
+        with self._lock:
+            if self._connection.in_transaction:  # pragma: no cover - defensive
+                raise SpendBlocked("unexpected_open_transaction")
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._connection.execute(
+                    """
+                    SELECT id FROM attempts
+                    WHERE state = 'reserved' AND created_at < ?
+                    ORDER BY created_at, id
+                    """,
+                    (cutoff,),
+                ).fetchall()
+                swept: list[str] = []
+                for row in rows:
+                    aid = str(row["id"])
+                    cur = self._connection.execute(
+                        """
+                        UPDATE attempts
+                        SET state = 'pending_reconciliation', reason = ?
+                        WHERE id = ? AND state = 'reserved'
+                        """,
+                        (reason, aid),
+                    )
+                    if cur.rowcount == 1:
+                        swept.append(aid)
+                self._connection.commit()
+                return swept
+            except BaseException:
+                self._connection.rollback()
+                raise
+
+    def verify_budget_conservation(self, scope: str) -> dict[str, Any]:
+        """Verify zero silent token drift: settled + inflight + pending + available == limit."""
+        snap = self.snapshot(scope=scope)
+        quotas = snap.get("quotas") or []
+        if not quotas:
+            return {"scope": scope, "found": False, "conserved": False, "drift": None}
+        q = quotas[0]
+        limit = q.get("tokens_limit")
+        avail = q.get("tokens_available")
+        settled = int(q.get("tokens_settled") or 0)
+        inflight = int(q.get("tokens_inflight") or 0)
+        pending = int(q.get("tokens_pending_reconciliation") or 0)
+        if limit is None or int(limit) < 0 or avail is None:
+            return {
+                "scope": scope,
+                "found": True,
+                "conserved": True,
+                "unbounded_tokens": True,
+                "drift": 0,
+            }
+        expected_avail = int(limit) - settled - inflight - pending
+        drift = int(avail) - expected_avail
+        return {
+            "scope": scope,
+            "found": True,
+            "tokens_limit": int(limit),
+            "tokens_settled": settled,
+            "tokens_inflight": inflight,
+            "tokens_pending_reconciliation": pending,
+            "tokens_available": int(avail),
+            "expected_available": expected_avail,
+            "drift": drift,
+            "conserved": drift == 0,
+        }
+
     def release(self, attempt_id: str, reason: str = "released") -> bool:
         """Return a reservation that never left the process (policy denial).
 

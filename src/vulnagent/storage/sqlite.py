@@ -8,7 +8,9 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from datetime import timedelta
 from typing import Any, Callable
 
 from vulnagent.contracts import (
@@ -45,11 +47,16 @@ class SQLiteRepository:
     def _now(self) -> float:
         return float(self._clock())
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path, timeout=10)
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 10000")
-        return connection
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA busy_timeout = 10000")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         with self._lock, self._connect() as connection:
@@ -316,6 +323,14 @@ class SQLiteRepository:
             ).fetchall()
         return [Task.model_validate_json(row[0]) for row in rows]
 
+    @staticmethod
+    def _next_updated_at(previous: Any) -> Any:
+        """Guarantee strictly monotonic updated_at version tokens on Windows."""
+        candidate = utc_now()
+        if previous is not None and candidate <= previous:
+            return previous + timedelta(microseconds=1)
+        return candidate
+
     def update_task(
         self,
         task_id: str,
@@ -348,7 +363,7 @@ class SQLiteRepository:
                 updated.error = None
             if metadata is not None:
                 updated.metadata.update(metadata)
-            updated.updated_at = utc_now()
+            updated.updated_at = self._next_updated_at(updated.updated_at)
             connection.execute(
                 "UPDATE tasks SET payload = ?, updated_at = ? WHERE task_id = ?",
                 (self._payload(updated), updated.updated_at.isoformat(), task_id),
@@ -379,7 +394,7 @@ class SQLiteRepository:
                 raise KeyError(f"Unknown task: {task_id}")
             updated = Task.model_validate_json(row[0])
             updated.metadata = dict(metadata)
-            updated.updated_at = utc_now()
+            updated.updated_at = self._next_updated_at(updated.updated_at)
             connection.execute(
                 "UPDATE tasks SET payload = ?, updated_at = ? WHERE task_id = ?",
                 (self._payload(updated), updated.updated_at.isoformat(), task_id),
@@ -404,6 +419,7 @@ class SQLiteRepository:
         """
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            self._guard_task_write(connection, task_id, None)
             row = connection.execute(
                 "SELECT payload FROM tasks WHERE task_id = ?",
                 (task_id,),
@@ -418,11 +434,12 @@ class SQLiteRepository:
                 updated.metadata.update(metadata)
             for key in remove_keys:
                 updated.metadata.pop(key, None)
-            updated.updated_at = utc_now()
+            updated.updated_at = self._next_updated_at(task.updated_at)
             connection.execute(
                 "UPDATE tasks SET payload = ?, updated_at = ? WHERE task_id = ?",
                 (self._payload(updated), updated.updated_at.isoformat(), task_id),
             )
+            self._guard_task_write(connection, task_id, None)
         return updated.model_copy(deep=True)
 
     def add(self, evidence: Evidence) -> Evidence:
@@ -689,7 +706,7 @@ class SQLiteRepository:
                 updated.error = None
             if metadata is not None:
                 updated.metadata.update(metadata)
-            updated.updated_at = utc_now()
+            updated.updated_at = self._next_updated_at(updated.updated_at)
             snapshot.task = updated.model_copy(deep=True)
             if status in (TaskStatus.COMPLETED, TaskStatus.FAILED):
                 bind_terminal_reports(snapshot)
