@@ -4,6 +4,26 @@
 
 # 项目现状与近期工作
 
+## 2026-12-27 Phase 3.5 可靠性评价整改、证据独立性防伪与正式主链只读接入（`3d52a435`，0 LLM Token）
+
+分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未触碰既有未提交工作树），逐项闭合 Phase 3 外部复核指出的全部五类核心问题（A1–A8、B1–B8 与 Group 3 主链消费）：
+
+- **B8 闭合 `stress_status="clean"` 兼容绕过并分列历史/加密绑定（`src/vulnagent/utils/patch_acceptance.py`）**：
+  - `extract_stress_record()` 对无结构化 `stress` 字典的裸 `stress_status` 标记 `_bare_status_only=True`，`classify_stress_evidence()` 强制校验 `_has_structured_stress_payload()`，使裸 `stress_status="clean"` 与空 `{"stress": {"status": "clean"}}` 一律失败闭环拒绝；新增 `strict_verified_cryptographically_bound` 显式区分历史兼容通过与加密绑定通过。
+  - Fleet-12 原件复核 v3（`fleet_12_strict_patch_audit.md`）：历史兼容严格通过 **12/12**、完整加密身份绑定 **0/12**（`historical_sibling_unbound=12/12`）、剥离 stress 误判 **0/12**、裸 `stress_status="clean"` 误判 **0/12**；统一验收对抗矩阵扩充至 **77 组（0 误判）**。
+- **B1–B7 证据独立性状态机单源重写（`src/vulnagent/utils/evidence_reliability_audit.py` + `verification/independence.py` / `claim_evidence_contract.py` / `evidence_reliability_engine.py`）**：
+  - 同时校验 `*_sha256` 64-hex 格式、归一化 `artifact_path` 与 `derived_from` 链并经 Union-Find 合并共享原件；新增阻塞冲突码 `origin_reference_cycle`、`missing_parent_evidence`、`invalid_digest_format`、`synthetic_identity_not_independent` 与同路径冲突摘要检测。
+  - **全部 5 类反例实测 0 误计**：互指循环引用（0 独立来源 / Arm D `abstain_contradictory`）、缺失父证据（0 / `abstain_insufficient`）、短/非法摘要（0 / `abstain_insufficient`）、缺失原始身份（保留 `unknown_origin`、绝不以 `evidence_id` 伪造独立性 / 0 / `abstain_insufficient`）、合成/派生身份（0 独立来源 / 0 独立运行 / `abstain_insufficient`）。
+- **A1–A8 校准与分类区分度严格分列 + 零交叉分组留出 + 时间留出（`src/vulnagent/verification/confidence_calibration.py` + `real_historical_calibration.md` v2）**：
+  - 新增 `ConfusionMatrix`、`ClassificationMetrics`（Precision / Recall / F1 / Balanced Accuracy / MCC / 结平安全 PR-AUC / ROC-AUC / Positive Coverage / 全负多数基线）、Bootstrap 95% CI 与严格由训练折计算的 `train_constant_baseline_brier`。
+  - 新增多轴 Union-Find `group_cross_validated_calibrate()` 与按时间顺序切分的 `temporal_holdout_calibrate()`；历史映射改为 **0 个人工构造身份**（仅读取真实磁盘文件/清单 SHA-256 与真实 `run_id`，明确披露 129/277 证书含 `unknown_origin` 层；Arm D 规则一致性审计因与 P3 共享条件而单独单列）。
+  - **CyberGym 277 证书（12 项目 / 201 唯一补丁 / 17 正例，Pre-Stress）**：分层五折存在 `project=10 / patch_sha256=34` 交叉；**双轴零交叉 `group_kfold`（`project=0, patch_sha256=0`）** 实测 ECE `0.1274 [0.0936, 0.1587]`、Brier `0.0878` 劣于训练基线 `0.0589`（诚实暴露跨项目概率漂移）；分类区分度诚实并列 `thr=0.5`（`TP=0, Recall=0%, BalAcc=50.0%` 全负陷阱）与 `thr=p_train`（`TP=17/FP=72`, Recall `100%`, **Balanced Acc `86.2%`**, MCC `0.3716`, PR-AUC `0.1264`, ROC-AUC `0.7672`）。
+  - **VulnGym 827 发现（10 项目 / 26 正例 = `3.14%`）**：**零项目交叉 `group_kfold`（`project=0`）** 实测 ECE `0.3304 → 0.0099 [0.0033, 0.0220]`、Brier `0.1976 → 0.0297`（击败训练基线 `0.0305`）；`thr=0.5` 全负 `BalAcc=50.0%`，`thr=p_train` 达 `TP=14/FP=116`、**Balanced Acc `69.7%`**、PR-AUC `0.0661`、ROC-AUC `0.7177`；时间留出（`uncovered20_v4 → audit_fresh12`, `N=324`）ECE `0.0086`、Brier `0.0317 < 0.0328`、BalAcc `78.5%`；而 **Top-5 切片内部（`N=140`, `project=0`）** `thr=p_train` 仅达 `BalAcc=42.5%` / `ROC-AUC=0.3688`，实证纯静态线索在 Top-5 内部已无跨项目细粒度区分力。
+- **Group 3 正式主链只读接入（`src/vulnagent/agents/reviewer_agent.py` + `src/vulnagent/report/generator.py`）**：
+  - 将只读 `audit_task_evidence_reliability()`（schema `evidence-reliability-audit/1`, `vulnerability_status_effect="none"`）接入 `ReviewerAgent`（写入 `REVIEW_RESULT.payload["evidence_reliability_audit"]`）与 `report/generator.py`（写入报告顶层 `evidence_reliability_audit` 与逐发现 `reliability_audit`），输出独立原始证据数、独立运行数、缺失原件数、冲突数、无法确认原因、置信度来源与是否经过校准；完全遵守架构依赖规则与 `VerificationAgent` 终态唯一权威。
+- **能力记分卡 v4 与离线门禁（`REMOTE_*=false`）**：
+  - 记分卡升级 `capability-baseline-scorecard/4`；定向验证 + 统一验收 + 语义回归 + 独立性 + `ReviewerAgent` + `tests/report` + `stage4` 投影 + `tests/contracts` + `tests/architecture` 共 **363 passed, 0 failed（228.08s）**，满足进入 Phase 5 / Phase 4 全部准入条件。
+
 ## 2026-12-27 Phase 3A–3E 证据推理可靠性与不确定性管理封板（`67ef3213`，0 LLM Token）
 
 分支 `baseline-2026-11-02`；本轮全程 **0 远程 LLM Token**（无远程调用、无 `docker pull`、未改动官方 `evaluate.py`、未触碰既有未提交工作树）。严格保持“证据支持分级”与公共 `VulnerabilityStatus` 隔离（`VerificationAgent` 仍是唯一终态裁决边界），完成 Phase 3A–3E 全部模块与三类严格分列校准实证：
