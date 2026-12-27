@@ -165,7 +165,7 @@ def make_default_stress_evaluator(
                 crash_log=request.crash_log,
                 baseline_replayer=replayer,
                 identity_context={
-                    "task_id": task_id or request.candidate_id,
+                    "task_id": task_id,
                     "candidate_id": request.candidate_id,
                     "verification_run_id": f"port-stress-{uuid.uuid4().hex[:10]}",
                     "patch_sha256": outcome.patch_sha256,
@@ -304,6 +304,20 @@ class ContainerPatchVerificationAdapter:
         input_digest = _sha256_file(request.poc_path)
         task_id = str(
             getattr(getattr(context, "task", None), "task_id", "") or "").strip()
+        # Older injected evaluators take only the four original keyword
+        # arguments. Check the signature before invocation, never retry an
+        # evaluator that could already have produced external side effects.
+        stress_identity = {}
+        if task_id and self.stress_evaluator is not None:
+            try:
+                params = inspect.signature(self.stress_evaluator).parameters.values()
+            except (TypeError, ValueError):
+                params = ()
+            if any(p.kind is inspect.Parameter.VAR_KEYWORD or (
+                p.name == "task_id" and p.kind in (
+                    inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ) for p in params):
+                stress_identity["task_id"] = task_id
         summaries: list[dict[str, Any]] = []
         last: PatchVerificationOutcome | None = None
         rounds_attempted = 0
@@ -496,6 +510,7 @@ class ContainerPatchVerificationAdapter:
                             outcome=outcome,
                             patch_text=patch_text,
                             round_dir=round_dir,
+                            **stress_identity,
                         )
                         if inspect.isawaitable(observed):
                             observed = await observed

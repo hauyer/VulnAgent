@@ -668,6 +668,7 @@ def _patch_certificates_panel(raw: Any) -> str:
         current_text = str(current.get("review_status") or "未记录")
         missing = [str(item) for item in _list(projection.get("missing_originals"))]
         missing_text = "、".join(missing) if missing else "无"
+        quality = _mapping(cert.get("repair_quality"))
         diff = str(cert.get("diff_preview") or "")
         cards.append(
             """
@@ -676,6 +677,7 @@ def _patch_certificates_panel(raw: Any) -> str:
 <div class="facts"><span><b>PoC 退出码</b> {before}→{after}</span><span><b>ft 边数</b> {ftb}→{ftf}（{pct}）</span><span><b>build identity 变化</b> {changed}</span><span><b>LSan</b> {lsan}</span></div>
 <div class="facts"><span><b>历史声明</b> {history}</span><span><b>当前验收</b> {current}</span><span><b>缺失原件</b> {missing}</span></div>
 <div class="facts"><span><b>语义审计</b> {audit}</span><span><b>patch sha256</b> <code>{patch}</code></span></div>
+<p><b>修复质量参考</b> {quality}</p>
 <p>{notes}</p>
 <details><summary>构建 / 复现 / 回归日志</summary><table><tbody>{logs}</tbody></table></details>
 <details><summary>补丁 diff（只读预览）</summary><pre>{diff}</pre></details>
@@ -697,6 +699,7 @@ def _patch_certificates_panel(raw: Any) -> str:
                 history=_escape(history_text),
                 current=_escape(current_text),
                 missing=_escape(missing_text),
+                quality=_escape(quality.get("summary_zh", "未评分")),
                 audit=_escape(audit_text),
                 patch=_escape(str(cert.get("patch_sha256") or "")[:32]),
                 notes=_escape(" · ".join([

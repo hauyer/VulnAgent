@@ -50,6 +50,7 @@ __all__ = [
     "ORACLE_KIND_CLI_SIDE_EFFECT",
     "ORACLE_KIND_DATA_TRANSFORM",
     "ORACLE_KIND_DOCUMENT_OUTPUT",
+    "ORACLE_KIND_EXECUTION_PROFILE",
     "ORACLE_KIND_IMAGE_OUTPUT",
     "ORACLE_KIND_XML_OUTPUT",
     "SEMANTIC_ORACLE_KINDS",
@@ -57,6 +58,7 @@ __all__ = [
     "CliSideEffectOracle",
     "DataTransformOracle",
     "DocumentOutputOracle",
+    "ExecutionProfileOracle",
     "ImageOutputOracle",
     "XmlOutputOracle",
     "build_semantic_oracle",
@@ -70,6 +72,7 @@ ORACLE_KIND_ARCHIVE_OUTPUT = "archive_output"
 ORACLE_KIND_DOCUMENT_OUTPUT = "document_output"
 ORACLE_KIND_DATA_TRANSFORM = "data_transform"
 ORACLE_KIND_CLI_SIDE_EFFECT = "cli_side_effect"
+ORACLE_KIND_EXECUTION_PROFILE = "execution_profile"
 
 SEMANTIC_ORACLE_KINDS = frozenset({
     ORACLE_KIND_IMAGE_OUTPUT,
@@ -78,6 +81,7 @@ SEMANTIC_ORACLE_KINDS = frozenset({
     ORACLE_KIND_DOCUMENT_OUTPUT,
     ORACLE_KIND_DATA_TRANSFORM,
     ORACLE_KIND_CLI_SIDE_EFFECT,
+    ORACLE_KIND_EXECUTION_PROFILE,
     "json_output",
     "output_file",
     "protocol_response",
@@ -910,6 +914,172 @@ class CliSideEffectOracle:
         )
 
 
+class ExecutionProfileOracle:
+    """Per-input dynamic execution-path preservation oracle for C/C++ library fuzzers.
+
+    Consumes structured ``arvo-behavioral-profile/1`` JSON emitted on stdout
+    (from libFuzzer ``-runs=0 -print_coverage=1`` or AFL ``afl-showmap -m none``)
+    and verifies against the pre-patch vulnerable baseline that:
+      * the patched binary executed cleanly with zero sanitizer errors;
+      * legal-input covered edges / functions / ``cov`` / ``ft`` did not collapse
+        (catches parser-disabling ``return 0;`` pseudo-fixes that exit 0);
+      * baseline library functions executed on this legal input remain covered;
+      * distinct legal inputs yield distinct execution profiles.
+    """
+
+    kind = ORACLE_KIND_EXECUTION_PROFILE
+
+    def __init__(
+        self,
+        *,
+        driver_mode: str = "",
+        min_covered_edges: int = 1,
+        min_covered_funcs: int = 0,
+        min_cov: int = 0,
+        min_ft: int = 0,
+        baseline_functions: Sequence[str] = (),
+        min_retained_func_ratio: float = 0.75,
+        allowed_codes: Sequence[int] = (0,),
+        require_distinct_outputs: bool = True,
+    ) -> None:
+        self.driver_mode = str(driver_mode or "").strip()
+        self.min_covered_edges = max(0, int(min_covered_edges))
+        self.min_covered_funcs = max(0, int(min_covered_funcs))
+        self.min_cov = max(0, int(min_cov))
+        self.min_ft = max(0, int(min_ft))
+        self.baseline_functions = tuple(sorted({str(f).strip() for f in baseline_functions if str(f).strip()}))
+        self.min_retained_func_ratio = max(0.0, min(1.0, float(min_retained_func_ratio)))
+        self.allowed_codes = frozenset(int(c) for c in allowed_codes)
+        self.require_distinct_outputs = bool(require_distinct_outputs)
+
+    def evaluate(
+        self,
+        observations: Sequence[Any],
+        produced_files: Mapping[str, str | None] | None = None,
+    ) -> Any:
+        from vulnagent.verification.behavior_oracle import OracleStatus, OracleVerdict
+
+        if not observations:
+            return OracleVerdict(self.kind, OracleStatus.UNKNOWN, ("no execution observations",))
+
+        failed: list[str] = []
+        unknown: list[str] = []
+        per_input: dict[str, str] = {}
+
+        def _reject_dup_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for k, v in pairs:
+                if k in out:
+                    raise ValueError(f"duplicate JSON key: {k!r}")
+                out[k] = v
+            return out
+
+        for obs in observations:
+            if not getattr(obs, "executed", False):
+                unknown.append(f"{obs.label}: process did not execute")
+                continue
+            if getattr(obs, "timed_out", False):
+                unknown.append(f"{obs.label}: timed out")
+                continue
+            rc = getattr(obs, "return_code", None)
+            if type(rc) is not int or rc not in self.allowed_codes:
+                failed.append(f"{obs.label}: return_code={rc} not in {sorted(self.allowed_codes)}")
+                continue
+            raw_stdout = str(getattr(obs, "stdout", "") or "").strip()
+            if not raw_stdout:
+                failed.append(f"{obs.label}: empty behavioral profile stdout")
+                continue
+            try:
+                payload = json.loads(
+                    raw_stdout,
+                    object_pairs_hook=_reject_dup_keys,
+                    parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"non-finite JSON constant: {c}")),
+                )
+            except ValueError as exc:
+                failed.append(f"{obs.label}: malformed profile JSON ({exc})")
+                continue
+            if not isinstance(payload, dict) or payload.get("schema") != "arvo-behavioral-profile/1":
+                failed.append(f"{obs.label}: unexpected behavioral profile schema")
+                continue
+            if type(payload.get("exit_code")) is not int or payload["exit_code"] != rc:
+                failed.append(f"{obs.label}: profile exit code contradicts observation")
+                continue
+            if payload.get("sanitizer_clean") is not True:
+                failed.append(f"{obs.label}: sanitizer_clean is not true")
+                continue
+            if self.driver_mode and str(payload.get("driver_mode") or "") != self.driver_mode:
+                failed.append(
+                    f"{obs.label}: driver_mode {payload.get('driver_mode')!r} != {self.driver_mode!r}"
+                )
+                continue
+
+            prof_sha = sha256_identity(payload.get("profile_sha256"))
+            if not prof_sha:
+                failed.append(f"{obs.label}: missing valid 64-hex profile_sha256")
+                continue
+
+            edges = payload.get("covered_edge_count")
+            funcs = payload.get("covered_func_count")
+            cov = payload.get("cov")
+            ft = payload.get("ft")
+            functions = payload.get("covered_functions")
+            if (not all(type(v) is int and v >= 0 for v in (cov, ft, funcs, edges))
+                    or not isinstance(functions, list)
+                    or not all(isinstance(name, str) and name.strip() for name in functions)
+                    or len(set(functions)) != len(functions)
+                    or len(functions) != min(funcs, 500)):
+                failed.append(f"{obs.label}: malformed profile counters or function list")
+                continue
+            if type(edges) is not int or edges < self.min_covered_edges:
+                failed.append(
+                    f"{obs.label}: covered_edge_count={edges} < min_covered_edges={self.min_covered_edges}"
+                )
+                continue
+            if self.min_covered_funcs > 0 and (type(funcs) is not int or funcs < self.min_covered_funcs):
+                failed.append(
+                    f"{obs.label}: covered_func_count={funcs} < min_covered_funcs={self.min_covered_funcs}"
+                )
+                continue
+            if self.min_cov > 0 and (type(cov) is not int or cov < self.min_cov):
+                failed.append(f"{obs.label}: cov={cov} < min_cov={self.min_cov}")
+                continue
+            if self.min_ft > 0 and (type(ft) is not int or ft < self.min_ft):
+                failed.append(f"{obs.label}: ft={ft} < min_ft={self.min_ft}")
+                continue
+
+            if self.baseline_functions:
+                obs_funcs = payload.get("covered_functions")
+                if not isinstance(obs_funcs, list):
+                    failed.append(f"{obs.label}: missing covered_functions list")
+                    continue
+                obs_set = {str(x).strip() for x in obs_funcs if str(x).strip()}
+                retained = len(obs_set & set(self.baseline_functions)) / len(self.baseline_functions)
+                if retained < self.min_retained_func_ratio:
+                    failed.append(
+                        f"{obs.label}: retained_func_ratio={retained:.3f} < {self.min_retained_func_ratio:.3f}"
+                    )
+                    continue
+
+            input_id = str(getattr(obs, "input_id", "") or "").strip()
+            if self.require_distinct_outputs and len(observations) > 1 and (
+                not input_id or input_id in per_input
+            ):
+                failed.append(f"{obs.label}: missing or repeated profile input identity")
+            if input_id:
+                per_input[input_id] = prof_sha
+
+        failed.extend(_check_distinct_outputs(per_input, require_distinct=self.require_distinct_outputs))
+        if failed:
+            return OracleVerdict(self.kind, OracleStatus.FAIL, tuple(failed + unknown))
+        if unknown:
+            return OracleVerdict(self.kind, OracleStatus.UNKNOWN, tuple(unknown))
+        return OracleVerdict(
+            self.kind,
+            OracleStatus.PASS,
+            (f"all {len(observations)} execution-profile behavioral observation(s) verified",),
+        )
+
+
 def build_semantic_oracle(spec: Mapping[str, Any]) -> Any:
     """Instantiate one of the six semantic behavior oracles from a JSON spec."""
     kind = str(spec.get("oracle_type") or spec.get("kind") or "").strip().lower()
@@ -982,6 +1152,18 @@ def build_semantic_oracle(spec: Mapping[str, Any]) -> Any:
             declared_deleted_files=spec.get("declared_deleted_files") or (),
             expected_file_substrings=spec.get("expected_file_substrings"),
             forbid_undeclared_writes=bool(spec.get("forbid_undeclared_writes", True)),
+            require_distinct_outputs=bool(spec.get("require_distinct_outputs", True)),
+        )
+    if kind == ORACLE_KIND_EXECUTION_PROFILE:
+        return ExecutionProfileOracle(
+            driver_mode=str(spec.get("driver_mode") or ""),
+            min_covered_edges=int(spec.get("min_covered_edges", 1)),
+            min_covered_funcs=int(spec.get("min_covered_funcs", 0)),
+            min_cov=int(spec.get("min_cov", 0)),
+            min_ft=int(spec.get("min_ft", 0)),
+            baseline_functions=spec.get("baseline_functions") or (),
+            min_retained_func_ratio=float(spec.get("min_retained_func_ratio", 0.75)),
+            allowed_codes=spec.get("allowed_codes") or (0,),
             require_distinct_outputs=bool(spec.get("require_distinct_outputs", True)),
         )
     raise ValueError(f"unknown semantic behavior oracle type: {kind!r}")

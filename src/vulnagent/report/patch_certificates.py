@@ -13,6 +13,7 @@ from vulnagent.utils.patch_acceptance import (
     resolve_missing_originals,
 )
 from vulnagent.utils.patch_review import patch_review, sha256_identity
+from vulnagent.utils.repair_quality import attach_repair_quality
 
 _PROJECTION_POLICY = "patch-review/2"
 _DEGRADED_BINDING_ERROR = "inconsistent_or_unbound_projection"
@@ -148,7 +149,8 @@ def read_patch_block(block: dict[str, Any]) -> dict[str, Any]:
             and _consistent_counts(block)):
         result = deepcopy(block)
         for row in result["certificates"]:
-            row.setdefault("acceptance_projection", _acceptance_projection(row))
+            row["acceptance_projection"] = _acceptance_projection(row)
+        attach_repair_quality(result["certificates"])
         result.setdefault("missing_original_count", sum(
             1 for row in result["certificates"]
             if row["acceptance_projection"]["missing_originals"]
@@ -190,6 +192,7 @@ def project_certificates(records: list[dict[str, Any]], *, source: str) -> dict[
         identity = raw.get("candidate_id")
         candidate = identity.strip() if isinstance(identity, str) else ""
         item = dict(raw)
+        item.pop("repair_quality", None)
         item["target"] = candidate
         # Paths and previews are locations, not independent observations.
         basis = {k: v for k, v in item.items() if k not in {
@@ -254,6 +257,7 @@ def project_certificates(records: list[dict[str, Any]], *, source: str) -> dict[
     ))
     for row in rows:
         row["acceptance_projection"] = _acceptance_projection(row)
+    attach_repair_quality(rows)
     targets = []
     for name in sorted({r["target"] for r in rows if r["target"]}):
         attempts = [r for r in rows if r["target"] == name]

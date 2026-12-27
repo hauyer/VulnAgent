@@ -279,6 +279,9 @@ export const PatchRegressionCard: React.FC<{ record: PatchCertificateRecord }> =
             <KeyValue label="patch sha256">{shortSha(record.patch_sha256, 24)}</KeyValue>
             <KeyValue label="poc sha256">{shortSha(record.poc_sha256, 24)}</KeyValue>
           </div>
+          {record.repair_quality?.summary_zh && (
+            <KeyValue label="修复质量参考">{record.repair_quality.summary_zh}</KeyValue>
+          )}
           <DiffPreview diff={record.diff_preview} />
           {record.diff_source && (
             <p className="font-mono text-[9px] text-slate-400">diff: {record.diff_source}</p>

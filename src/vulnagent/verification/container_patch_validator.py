@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from vulnagent.utils.patch_review import behavior_supported
+from vulnagent.utils.repair_quality import measure_changes
 from vulnagent.verification.behavior_receipts import (
     BehaviorReceiptUnavailable,
     summarize_unavailable,
@@ -305,6 +306,7 @@ class ContainerPatchValidator:
         # it back to the model instead of learning "still crashing" again.
         semantic = audit_patch_semantics(patch_text)
         semantic_dict = semantic.as_dict()
+        semantic_dict["change_metrics"] = measure_changes(patch_text)
         (out_dir / "semantic_audit.json").write_text(
             json.dumps(semantic_dict, ensure_ascii=False, indent=2),
             encoding="utf-8")

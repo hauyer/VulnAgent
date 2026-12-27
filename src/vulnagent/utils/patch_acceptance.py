@@ -92,6 +92,7 @@ _SEMANTIC_ORACLE_KINDS = frozenset({
     "document_output",
     "data_transform",
     "cli_side_effect",
+    "execution_profile",
     "output_file",
     "protocol_response",
     "target_test_suite",
@@ -240,6 +241,7 @@ def classify_stress_binding_strength(
         return payload.get(name)
 
     stress_patch = str(_field("patch_sha256") or "").strip()
+    stress_input = _field("poc_sha256")
     stress_build = str(_field("patched_build_sha256") or "").strip()
     stress_cand = str(_field("candidate_id") or "").strip()
     stress_task = str(_field("task_id") or "").strip()
@@ -250,7 +252,7 @@ def classify_stress_binding_strength(
 
     has_any_identity = any((
         stress_patch, stress_build, stress_cand, stress_task,
-        stress_run, stress_suite, stress_obs, stress_prod,
+        stress_run, stress_suite, stress_obs, stress_prod, stress_input is not None,
     ))
     if not has_any_identity:
         return STRESS_BINDING_HISTORICAL_UNBOUND, ()
@@ -269,6 +271,10 @@ def classify_stress_binding_strength(
         sp = _sha256_id(stress_patch)
         if not sp or (cert_patch and sp != cert_patch):
             errors.append("stress_patch_sha256_mismatch")
+    if stress_input is not None:
+        digest = _sha256_id(stress_input)
+        if not digest or digest != _sha256_id(_pick(record, "poc_sha256")):
+            errors.append("stress_input_sha256_mismatch")
     if stress_build:
         sb = _sha256_id(stress_build)
         if not sb or (cert_build and sb != cert_build):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,6 +83,44 @@ def _payload_checksum(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical_json(clean).encode("utf-8")).hexdigest()
 
 
+_SCHEMA = "longhaul-checkpoint/2"
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate checkpoint field")
+    return result
+
+
+def _valid_payload(data: dict[str, Any]) -> bool:
+    """Validate even legacy records before constructing sets or resuming."""
+    def strings(value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+    if data.get("schema") == _SCHEMA and not {
+        "coverage", "corpus", "candidates", "round_id", "budget_used",
+        "source_hash", "harness_hash", "build_hash",
+    }.issubset(data):
+        return False
+    budget = data.get("budget_used", {})
+    candidates = data.get("candidates", [])
+    round_id = data.get("round_id", 0)
+    return (
+        isinstance(data.get("run_id"), str) and bool(data["run_id"].strip())
+        and all(isinstance(data.get(k, ""), str)
+                for k in ("source_hash", "harness_hash", "build_hash"))
+        and type(round_id) is int and round_id >= 0
+        and strings(data.get("corpus", [])) and strings(data.get("coverage", []))
+        and isinstance(candidates, list) and all(isinstance(c, dict) for c in candidates)
+        and isinstance(budget, dict)
+        and all(isinstance(k, str) and (
+            (type(v) is int and v >= 0)
+            or (type(v) is float and math.isfinite(v) and v >= 0)
+        ) for k, v in budget.items())
+    )
+
+
 @dataclass
 class RuntimeState:
     run_id: str
@@ -118,18 +157,21 @@ class LonghaulCheckpoint:
                 raise ValueError("runner_identity must be non-empty when required")
 
         data: dict[str, Any] = {
+            "schema": _SCHEMA,
             "run_id": state.run_id,
             "corpus": list(state.corpus),
             "coverage": sorted(state.coverage),
             "candidates": list(state.candidates),
             "budget_used": dict(state.budget_used),
-            "round_id": int(state.round_id),
+            "round_id": state.round_id,
             "source_hash": state.source_hash,
             "harness_hash": state.harness_hash,
             "build_hash": state.build_hash,
         }
         if validated_runner:
             data["runner_identity"] = validated_runner
+        if not _valid_payload(data):
+            raise ValueError("malformed checkpoint payload")
         data["checkpoint_sha256"] = _payload_checksum(data)
 
         encoded = json.dumps(data, indent=2, sort_keys=True, allow_nan=False)
@@ -177,19 +219,25 @@ class LonghaulCheckpoint:
             return None, "missing"
         try:
             raw_text = p.read_text(encoding="utf-8")
-            data = json.loads(raw_text)
-        except (OSError, UnicodeDecodeError, ValueError):
+            data = json.loads(raw_text, object_pairs_hook=_unique_object)
+        except (OSError, ValueError, RecursionError):
             return None, "corrupted_json"
 
         if not isinstance(data, dict):
             return None, "malformed_payload"
 
-        # Verify integrity checksum whenever present (backward-compatible with
-        # legacy pre-Phase-5 checkpoints that had no checksum field).
-        recorded_sha = data.get("checkpoint_sha256")
-        if recorded_sha is not None:
-            if not isinstance(recorded_sha, str) or recorded_sha != _payload_checksum(data):
+        if "schema" in data and data["schema"] != _SCHEMA:
+            return None, "unsupported_schema"
+        try:
+            # Canonicalization also rejects nested NaN/Inf in legacy files.
+            checksum = _payload_checksum(data)
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            return None, "malformed_payload"
+        if "checkpoint_sha256" in data or data.get("schema") == _SCHEMA:
+            if data.get("checkpoint_sha256") != checksum:
                 return None, "checksum_mismatch"
+        if not _valid_payload(data):
+            return None, "malformed_payload"
 
         if data.get("run_id") != expected_run_id:
             return None, "run_id_mismatch"
@@ -201,30 +249,21 @@ class LonghaulCheckpoint:
             return None, "build_hash_mismatch"
 
         stored_runner = data.get("runner_identity")
-        if norm_expected_runner is not None:
-            if not isinstance(stored_runner, Mapping):
-                return None, "runner_identity_missing"
+        if "runner_identity" in data:
             try:
-                norm_stored = validate_runner_identity(stored_runner)
-            except ValueError:
+                stored_runner = validate_runner_identity(stored_runner)
+            except (ValueError, RecursionError):
                 return None, "runner_identity_invalid"
-            if norm_stored != norm_expected_runner:
+        if norm_expected_runner is not None:
+            if not stored_runner:
+                return None, "runner_identity_missing"
+            if _canonical_json(stored_runner) != _canonical_json(norm_expected_runner):
                 return None, "runner_identity_mismatch"
 
         corpus = data.get("corpus", [])
         coverage = data.get("coverage", [])
         candidates = data.get("candidates", [])
         budget_used = data.get("budget_used", {})
-        if (
-            not isinstance(corpus, list)
-            or not isinstance(coverage, list)
-            or not isinstance(candidates, list)
-            or not isinstance(budget_used, dict)
-            or not isinstance(data.get("round_id", 0), int)
-            or isinstance(data.get("round_id", 0), bool)
-        ):
-            return None, "malformed_payload"
-
         return (
             RuntimeState(
                 run_id=data["run_id"],

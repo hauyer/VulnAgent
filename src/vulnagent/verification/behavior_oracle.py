@@ -45,12 +45,14 @@ from vulnagent.verification.semantic_behavior_oracles import (
     ORACLE_KIND_CLI_SIDE_EFFECT,
     ORACLE_KIND_DATA_TRANSFORM,
     ORACLE_KIND_DOCUMENT_OUTPUT,
+    ORACLE_KIND_EXECUTION_PROFILE,
     ORACLE_KIND_IMAGE_OUTPUT,
     ORACLE_KIND_XML_OUTPUT,
     ArchiveOutputOracle,
     CliSideEffectOracle,
     DataTransformOracle,
     DocumentOutputOracle,
+    ExecutionProfileOracle,
     ImageOutputOracle,
     XmlOutputOracle,
     build_semantic_oracle,
@@ -75,6 +77,7 @@ __all__ = [
     "DocumentOutputOracle",
     "DataTransformOracle",
     "CliSideEffectOracle",
+    "ExecutionProfileOracle",
     "build_oracle",
     "classify_oracle_suite_tier",
     "evaluate_oracle_suite",
@@ -90,6 +93,7 @@ __all__ = [
     "ORACLE_KIND_DOCUMENT_OUTPUT",
     "ORACLE_KIND_DATA_TRANSFORM",
     "ORACLE_KIND_CLI_SIDE_EFFECT",
+    "ORACLE_KIND_EXECUTION_PROFILE",
 ]
 
 ORACLE_KIND_EXIT_CODE = "exit_code"
@@ -567,6 +571,7 @@ def build_oracle(spec: dict[str, Any]) -> BehaviorOracle:
         ORACLE_KIND_DOCUMENT_OUTPUT,
         ORACLE_KIND_DATA_TRANSFORM,
         ORACLE_KIND_CLI_SIDE_EFFECT,
+        ORACLE_KIND_EXECUTION_PROFILE,
     }:
         return build_semantic_oracle(spec)
     raise ValueError(f"unknown behavior oracle type: {kind!r}")

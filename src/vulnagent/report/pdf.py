@@ -346,6 +346,8 @@ def write_report_pdf(
             missing = _list(projection.get("missing_originals"))
             story.append(para(f"{row['candidate_id']} · {row['review_status']} · "
                               + ", ".join(row["review_reasons"]), muted))
+            quality = _mapping(row.get("repair_quality"))
+            story.append(para("修复质量参考　" + str(quality.get("summary_zh", "未评分")), muted))
             story.append(para(
                 "历史声明：" + ("曾标记通过" if historical.get("recorded_verified") is True
                                 else "未声明通过")

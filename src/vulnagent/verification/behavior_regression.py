@@ -329,6 +329,7 @@ def _oracle_requires_distinct(spec: dict[str, Any] | None) -> bool:
         "document_output",
         "data_transform",
         "cli_side_effect",
+        "execution_profile",
     }:
         return False
     return bool(spec.get("require_distinct_outputs", True))
@@ -364,6 +365,21 @@ def evaluate_suite_level_semantics(
     demote_unknown: dict[int, list[str]] = {}
 
     required_indices = [i for i, s in enumerate(spec.samples) if s.required]
+    profile_indices = {
+        idx for idx in required_indices
+        if (spec.samples[idx].oracle or {}).get("oracle_type") == "execution_profile"
+    }
+
+    def fingerprint(idx: int) -> str:
+        if idx not in profile_indices:
+            return _output_fingerprint(observations[idx])
+        # The profile oracle validates the digest. Envelope whitespace or
+        # unrelated metadata cannot establish distinct execution paths.
+        try:
+            profile = json.loads(observations[idx].stdout)
+        except (ValueError, TypeError, RecursionError):
+            return ""
+        return str(profile.get("profile_sha256", "")).lower() if isinstance(profile, dict) else ""
     distinct_required = [
         i for i in required_indices
         if _oracle_requires_distinct(spec.samples[i].oracle)
@@ -403,7 +419,7 @@ def evaluate_suite_level_semantics(
                 and type(obs.return_code) is int
                 and res.status == SAMPLE_PASS
             ):
-                valid_outputs[idx] = _output_fingerprint(obs)
+                valid_outputs[idx] = fingerprint(idx)
 
         if missing_id_indices:
             msg = f"missing_sample_identity:{sorted(set(missing_id_indices))}"
@@ -506,8 +522,8 @@ def evaluate_suite_level_semantics(
             else list(required_indices)
         )
         if kind == "outputs_distinct" and len(idxs) >= 2:
-            fps = [_output_fingerprint(observations[i]) for i in idxs]
-            if len(set(fps)) < len(idxs):
+            fps = [fingerprint(i) if i < len(observations) else "" for i in idxs]
+            if not all(fps) or len(set(fps)) < len(idxs):
                 msg = f"suite_relation_failed:outputs_distinct:{idxs}"
                 violations.append(msg)
                 checks.append({"check": "relation:outputs_distinct", "status": SAMPLE_FAIL, "detail": msg})
@@ -577,6 +593,10 @@ def evaluate_suite_level_semantics(
         "checks": checks,
         "violations": list(dict.fromkeys(violations)),
     }
+    if profile_indices:
+        summary["evidence_kind"] = "execution_profile"
+    elif required_indices:
+        summary["evidence_kind"] = "sample_oracle"
     return updated, summary
 
 
@@ -674,8 +694,13 @@ def behavior_suite_identity(spec: BehaviorRegressionSpec) -> str:
             "expected_behavior": str(sample.expected_behavior or "clean_exit_with_output"),
             "oracle": oracle,
         })
+    identity = {"schema": BEHAVIOR_SUITE_SCHEMA, "samples": entries}
+    # Preserve the digest for suites without relations. A new declaration
+    # with cross-sample constraints must commit to the relations as well.
+    if spec.suite_relations:
+        identity.update(schema="behavior-suite/2", relations=spec.suite_relations)
     payload = json.dumps(
-        {"schema": BEHAVIOR_SUITE_SCHEMA, "samples": entries},
+        identity,
         sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

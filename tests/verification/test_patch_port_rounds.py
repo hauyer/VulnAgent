@@ -199,16 +199,35 @@ def test_single_round_keeps_legacy_layout(tmp_path: Path) -> None:
 
 
 def test_production_beam_width_two_uses_shared_runner_and_stress(tmp_path: Path) -> None:
+    def observed_stress(*, outcome, task_id, **kwargs):
+        return {
+            "schema": "patch-stress/3", "status": "clean",
+            "variants_total": 2, "variants_crashed": 0,
+            "bypassed_variants": [], "layer_b": {"crashed": False},
+            "identity_binding": {
+                "schema": "stress-identity-binding/1", "task_id": task_id,
+                "candidate_id": outcome.candidate_id,
+                "verification_run_id": "stress-run-1",
+                "patch_sha256": outcome.patch_sha256,
+                "patched_build_sha256": outcome.patched_build_sha256,
+                "suite_identity_sha256": _sha(b"fixture-suite"),
+                "observation_manifest_sha256": _sha(b"fixture-observations"),
+                "producer_id": "fixture-stress",
+            },
+        }
+
     generator = _FakeGenerator([_DIFF_1, _DIFF_2, _DIFF_1])
     validator = _FakeValidator([False, False, True])
     adapter = ContainerPatchVerificationAdapter(
         validator=validator,
         patch_generator=generator,
         beam_width=2,
-        stress_evaluator=lambda **kwargs: {"status": "clean"},
+        stress_evaluator=observed_stress,
     )
     outcome = asyncio.run(adapter.verify_and_patch(
-        _request(tmp_path, rounds=3), llm=object(), context=None))
+        _request(tmp_path, rounds=3), llm=object(),
+        context=SimpleNamespace(task=SimpleNamespace(task_id="task-1"))))
+    assert outcome.stress["identity_binding"]["task_id"] == "task-1"
     assert outcome.verified is True
     assert outcome.rounds_attempted == 2
     assert len(outcome.round_summaries) == 3
@@ -218,6 +237,28 @@ def test_production_beam_width_two_uses_shared_runner_and_stress(tmp_path: Path)
     assert policy["beam_width"] == 2
     assert len(policy["beam_trace"]) == 3
     assert policy["beam_best"]["evaluation"]["strict_verified"] is True
+
+
+def test_bare_stress_status_cannot_stop_beam_early(tmp_path: Path) -> None:
+    calls = []
+
+    def legacy_evaluator(*, request, outcome, patch_text, round_dir):
+        calls.append(round_dir)
+        return {"status": "clean"}
+
+    adapter = ContainerPatchVerificationAdapter(
+        validator=_FakeValidator([False, False, True]),
+        patch_generator=_FakeGenerator([_DIFF_1, _DIFF_2, _DIFF_1]),
+        beam_width=2,
+        stress_evaluator=legacy_evaluator,
+    )
+    outcome = asyncio.run(adapter.verify_and_patch(
+        _request(tmp_path, rounds=3), llm=object(),
+        context=SimpleNamespace(task=SimpleNamespace(task_id="task-1"))))
+    assert calls and len(set(calls)) == len(calls)
+    assert outcome.rounds_attempted == 3
+    assert outcome.strict_verified is False
+    assert all(not row["strict_verified"] for row in outcome.round_summaries)
 
 
 def test_incremental_base_priority_is_shared_and_ordered() -> None:

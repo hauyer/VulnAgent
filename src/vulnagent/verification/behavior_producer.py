@@ -49,6 +49,7 @@ from vulnagent.verification.behavior_regression import (
     BehaviorReceipt,
     BehaviorRegressionSpec,
     LegalSampleResult,
+    behavior_suite_identity,
     build_legal_sample_result,
     evaluate_suite_level_semantics,
 )
@@ -256,6 +257,8 @@ class BehaviorProducer:
             )
         if binding.commitment_digest != commitment.digest():
             raise BehaviorProducerError("commitment_binding_mismatch")
+        if behavior_suite_identity(spec) != commitment.suite_sha256:
+            raise BehaviorProducerError("registered_suite_mismatch")
 
         runner = runner_fn or self.runner_fn
         artifacts_root = Path(root) / "observation_artifacts"

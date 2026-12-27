@@ -1158,6 +1158,20 @@ export interface PatchAcceptanceProjection {
 }
 
 export interface PatchCertificateRecord {
+  repair_quality?: {
+    schema: "repair-quality/1" | "repair-quality/2";
+    calibration_version?: string;
+    subscores?: Record<string, Record<string, number | string | null>>;
+    status: "eligible" | "not_ranked";
+    score: number | null;
+    rank: number | null;
+    comparable_count: number;
+    points: Record<string, number | null>;
+    weights: Record<string, number>;
+    reasons: string[];
+    verdict_effect: "none";
+    summary_zh: string;
+  };
   acceptance_projection?: PatchAcceptanceProjection;
   recorded_verified?: boolean;
   review_status?: PatchReviewStatus | string;

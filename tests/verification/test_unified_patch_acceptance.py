@@ -560,13 +560,20 @@ def test_patch_stress_tester_emits_cryptographic_identity_binding(tmp_path: Path
     assert len(binding["suite_identity_sha256"]) == 64
     assert len(binding["observation_manifest_sha256"]) == 64
 
-    cert = _full_strict_certificate(stress=stress_dict)
+    cert = _full_strict_certificate(poc_sha256=binding["poc_sha256"], stress=stress_dict)
     acc = evaluate_unified_patch_acceptance(cert)
     assert acc.strict_verified is True
     assert acc.stress_binding_strength == STRESS_BINDING_CRYPTOGRAPHIC
 
+    # Replaying the exact same stress receipt onto a different PoC input fails closed
+    wrong_poc = _full_strict_certificate(poc_sha256=_B, stress=stress_dict)
+    acc_wrong_poc = evaluate_unified_patch_acceptance(wrong_poc)
+    assert acc_wrong_poc.strict_verified is False
+    assert acc_wrong_poc.stress_binding_strength == STRESS_BINDING_MISMATCH
+
     # Replaying the exact same stress receipt onto a different build fails closed
     wrong_build = _full_strict_certificate(
+        poc_sha256=binding["poc_sha256"],
         patched_build_sha256=_E,
         stress=stress_dict,
     )

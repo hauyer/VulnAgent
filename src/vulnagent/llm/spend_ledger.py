@@ -24,6 +24,7 @@ points and USD from being added together by accident.
 from __future__ import annotations
 
 import json
+import os
 import random
 import sqlite3
 import threading
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from vulnagent.settings import Settings
+from vulnagent.utils.process_liveness import process_is_alive
 
 LEDGER_SCHEMA = "model-spend-ledger/1"
 
@@ -173,7 +175,7 @@ class SpendLedger:
         resolved = cls.resolve_path(path)
         if not resolved.is_file():
             return None
-        return cls(resolved)
+        return cls(resolved, recover_on_open=False)
 
     def __init__(
         self,
@@ -182,6 +184,7 @@ class SpendLedger:
         max_inflight_attempts: int = 2,
         require_token_upper_bound: bool = False,
         inflight_ttl_seconds: int = 900,
+        recover_on_open: bool = True,
     ) -> None:
         self.path = self.resolve_path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,12 +231,34 @@ class SpendLedger:
                 reason TEXT,
                 metadata TEXT,
                 created_at TEXT NOT NULL,
-                settled_at TEXT
+                settled_at TEXT,
+                owner_pid INTEGER
             )
             """
         )
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS attempts_state ON attempts(state)")
+
+        self._owners_ready = False
+        if recover_on_open:
+            try:
+                self._ensure_owner_column()
+                if self.inflight_ttl_seconds:
+                    self.sweep_stale_reservations(skip_live_owners=True)
+            except BaseException:
+                self.close()
+                raise
+
+    def _ensure_owner_column(self) -> None:
+        """Migrate on writable use only. Serialize concurrent legacy upgrades."""
+        with self._lock, self._connection:
+            if self._owners_ready:
+                return
+            self._connection.execute("BEGIN IMMEDIATE")
+            if not any(r["name"] == "owner_pid" for r in self._connection.execute(
+                    "PRAGMA table_info(attempts)")):
+                self._connection.execute("ALTER TABLE attempts ADD COLUMN owner_pid INTEGER")
+        self._owners_ready = True
 
     # ------------------------------------------------------------- lifecycle
     def _migrate_quota_balances(self) -> None:
@@ -392,6 +417,16 @@ class SpendLedger:
             raise SpendBlocked("invalid_token_reservation")
 
         payload = json.dumps(dict(metadata or {}), ensure_ascii=False, sort_keys=True)
+        if not self._owners_ready:
+            self._ensure_owner_column()
+        # Recovery must survive the rollback of a refused reservation. Use
+        # exactly the same cutoff for the sweep and the in-flight count.
+        now = datetime.now(timezone.utc)
+        cutoff = None
+        if self.inflight_ttl_seconds:
+            cutoff = (now - timedelta(seconds=self.inflight_ttl_seconds)).isoformat(
+                timespec="seconds")
+            self.sweep_stale_reservations(now=now, skip_live_owners=True)
         with self._lock:
             if self._connection.in_transaction:  # pragma: no cover - defensive
                 raise SpendBlocked("unexpected_open_transaction")
@@ -413,12 +448,6 @@ class SpendLedger:
                             raise SpendBlocked(
                                 "token_upper_bound_required", scope=key)
                 if self.max_inflight_attempts > 0:
-                    cutoff = None
-                    if self.inflight_ttl_seconds > 0:
-                        cutoff = (
-                            datetime.now(timezone.utc)
-                            - timedelta(seconds=self.inflight_ttl_seconds)
-                        ).isoformat(timespec="seconds")
                     for key in keys:
                         inflight = self._connection.execute(
                             """
@@ -431,7 +460,9 @@ class SpendLedger:
                                   WHERE s.value = ? COLLATE BINARY
                               )
                             """,
-                            (cutoff, cutoff, key),
+                            # Strict consumers retain the concurrency bound on
+                            # overdue but still-owned requests.
+                            (None if block_on_unresolved else cutoff, cutoff, key),
                         ).fetchone()
                         if int(inflight["n"] or 0) >= self.max_inflight_attempts:
                             raise SpendBlocked("inflight_limit", scope=key)
@@ -464,8 +495,8 @@ class SpendLedger:
                 self._connection.execute(
                     """
                     INSERT INTO attempts(
-                        id, scopes, nbytes, tokens_reserved, state, metadata, created_at
-                    ) VALUES (?, ?, ?, ?, 'reserved', ?, ?)
+                        id, scopes, nbytes, tokens_reserved, state, metadata, created_at, owner_pid
+                    ) VALUES (?, ?, ?, ?, 'reserved', ?, ?, ?)
                     """,
                     (
                         attempt_id,
@@ -474,6 +505,7 @@ class SpendLedger:
                         int(tokens or 0),
                         payload,
                         utc_now(),
+                        os.getpid(),
                     ),
                 )
                 for key in keys:
@@ -656,13 +688,16 @@ class SpendLedger:
         now: datetime | None = None,
         ttl_seconds: int | None = None,
         reason: str = "stale_inflight_orphan",
+        skip_live_owners: bool = False,
     ) -> list[str]:
         """Move expired crashed ``reserved`` attempts into ``pending_reconciliation``.
 
         A hard-killed process leaves its reservation in ``state='reserved'``
         forever.  Once ``ttl_seconds`` elapses, this atomic sweep surfaces
         those orphans in ``unresolved`` so operators and :meth:`reconcile` can
-        close them.  Quotas are NEVER refunded here (AGENTS.md §12.1: a crash
+        close them. Automatic recovery skips live owners. Explicit sweeps
+        retain the existing administrative override for known abandoned calls.
+        Quotas are NEVER refunded here (AGENTS.md §12.1: a crash
         does not prove the remote provider did not execute the call).
         """
         effective_ttl = (
@@ -674,21 +709,37 @@ class SpendLedger:
         cutoff = (reference - timedelta(seconds=effective_ttl)).isoformat(
             timespec="seconds"
         )
+        if not self._owners_ready:
+            self._ensure_owner_column()
         with self._lock:
             if self._connection.in_transaction:  # pragma: no cover - defensive
                 raise SpendBlocked("unexpected_open_transaction")
+            if not self._connection.execute(
+                "SELECT 1 FROM attempts WHERE state = 'reserved' AND created_at < ? LIMIT 1",
+                (cutoff,),
+            ).fetchone():
+                return []
             self._connection.execute("BEGIN IMMEDIATE")
             try:
                 rows = self._connection.execute(
                     """
-                    SELECT id FROM attempts
+                    SELECT id, owner_pid FROM attempts
                     WHERE state = 'reserved' AND created_at < ?
                     ORDER BY created_at, id
                     """,
                     (cutoff,),
                 ).fetchall()
                 swept: list[str] = []
+                live: dict[int, bool] = {}
                 for row in rows:
+                    pid = row["owner_pid"]
+                    if skip_live_owners and pid is not None:
+                        if type(pid) is not int or not 0 < pid < 2**31:
+                            continue
+                        if pid not in live:
+                            live[pid] = pid == os.getpid() or process_is_alive(pid)
+                        if live[pid]:
+                            continue
                     aid = str(row["id"])
                     cur = self._connection.execute(
                         """
@@ -707,12 +758,19 @@ class SpendLedger:
                 raise
 
     def verify_budget_conservation(self, scope: str) -> dict[str, Any]:
-        """Verify zero silent token drift: settled + inflight + pending + available == limit."""
+        """Check calls, bytes and tokens using one consistent read transaction."""
         snap = self.snapshot(scope=scope)
         quotas = snap.get("quotas") or []
         if not quotas:
             return {"scope": scope, "found": False, "conserved": False, "drift": None}
         q = quotas[0]
+        deltas = {}
+        for unit in ("calls", "bytes"):
+            cap = q[f"{unit}_limit"]
+            deltas[f"{unit}_drift"] = (
+                q[f"{unit}_left"] + q[f"{unit}_charged"] - cap if cap >= 0 else None
+            )
+        amounts_ok = all(delta in (0, None) for delta in deltas.values())
         limit = q.get("tokens_limit")
         avail = q.get("tokens_available")
         settled = int(q.get("tokens_settled") or 0)
@@ -722,7 +780,8 @@ class SpendLedger:
             return {
                 "scope": scope,
                 "found": True,
-                "conserved": True,
+                "conserved": amounts_ok,
+                **deltas,
                 "unbounded_tokens": True,
                 "drift": 0,
             }
@@ -738,7 +797,8 @@ class SpendLedger:
             "tokens_available": int(avail),
             "expected_available": expected_avail,
             "drift": drift,
-            "conserved": drift == 0,
+            **deltas,
+            "conserved": drift == 0 and amounts_ok,
         }
 
     def release(self, attempt_id: str, reason: str = "released") -> bool:
@@ -930,7 +990,7 @@ class SpendLedger:
                         """).fetchall()
                 ]
                 scope_rows = self._connection.execute(
-                    "SELECT scopes, state, tokens_reserved, tokens_reported "
+                    "SELECT scopes, state, nbytes, tokens_reserved, tokens_reported "
                     "FROM attempts").fetchall()
                 run_rows = [dict(row) for row in self._connection.execute(
                     """
@@ -993,7 +1053,8 @@ class SpendLedger:
     def snapshot(self, *, scope: str | None = None) -> dict[str, Any]:
         """Quota balances plus attempt states, safe for APIs and manifests."""
 
-        with self._lock:
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN")
             if scope is None:
                 quota_rows = self._connection.execute(
                     "SELECT * FROM quotas ORDER BY scope").fetchall()
@@ -1004,7 +1065,7 @@ class SpendLedger:
                     FROM attempts GROUP BY state
                     """).fetchall()
                 scope_rows = self._connection.execute(
-                    "SELECT scopes, state, tokens_reserved, tokens_reported "
+                    "SELECT scopes, state, nbytes, tokens_reserved, tokens_reported "
                     "FROM attempts").fetchall()
             else:
                 quota_rows = self._connection.execute(
@@ -1025,7 +1086,7 @@ class SpendLedger:
                 ).fetchall()
                 scope_rows = self._connection.execute(
                     """
-                    SELECT scopes, state, tokens_reserved, tokens_reported
+                    SELECT scopes, state, nbytes, tokens_reserved, tokens_reported
                     FROM attempts AS a
                     WHERE json_valid(a.scopes)
                       AND EXISTS (
@@ -1076,8 +1137,11 @@ class SpendLedger:
                 cell = cells.setdefault(
                     str(key),
                     {"settled": 0, "inflight": 0, "pending": 0,
-                     "unmetered": 0},
+                     "unmetered": 0, "calls": 0, "bytes": 0},
                 )
+                if state != "released":
+                    cell["calls"] += 1
+                    cell["bytes"] += int(row["nbytes"])
                 if state == "reserved":
                     cell["inflight"] += reserved
                 elif state in ("pending_reconciliation", "settled_unmetered"):
@@ -1094,6 +1158,8 @@ class SpendLedger:
             quota = dict(row)
             key = str(quota.get("scope") or "")
             cell = cells.get(key, {})
+            quota["calls_charged"] = int(cell.get("calls", 0))
+            quota["bytes_charged"] = int(cell.get("bytes", 0))
             quota["tokens_settled"] = int(cell.get("settled", 0))
             quota["tokens_inflight"] = int(cell.get("inflight", 0))
             quota["tokens_pending_reconciliation"] = int(

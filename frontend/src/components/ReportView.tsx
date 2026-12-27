@@ -272,6 +272,13 @@ ${acceptanceBatches.map((batch) => `- ${batch.batch_id}: execution ${batch.compl
                   {patches.strict_verified_count ?? "—"} 项 · 部分检查 {patches.partial_count ?? "—"} 项 ·
                   复核冲突 {patches.conflict_count ?? "—"} 项 · 待核（证据不足）{patches.unverified_count ?? "—"} 项
                 </p>
+                {patches.certificates?.map((item, index) =>
+                  item.repair_quality?.summary_zh && (
+                    <p key={index} className="mt-1 text-[#586e75]">
+                      {item.candidate_id} · 修复质量参考　{item.repair_quality.summary_zh}
+                    </p>
+                  )
+                )}
                 {(patches.conflict_count ?? 0) > 0 && (
                   <p className="text-amber-800">存在互相矛盾的补丁记录，未计为已修复，需要人工裁定。</p>
                 )}
